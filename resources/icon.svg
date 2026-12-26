@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Doer">
+  <rect width="256" height="256" rx="56" fill="#0f172a"/>
+  <rect x="6" y="6" width="244" height="244" rx="50" fill="none" stroke="#334155" stroke-width="4"/>
+  <g transform="translate(38, 44) scale(1.22)" fill="#f8fafc">
+    <path d="M12 12 H70
+             C103 12 126 35 126 68
+             C126 101 103 124 70 124
+             H12 L22 109 H70
+             C94 109 111 92 111 68
+             C111 44 94 27 70 27
+             H12 Z"/>
+    <path d="M12 34 H70
+             C91 34 104 48 104 68
+             C104 88 91 102 70 102
+             H23 L33 87 H70
+             C82 87 89 80 89 68
+             C89 56 82 49 70 49
+             H12 Z"/>
+    <path d="M12 56 H70
+             C82 56 91 64 91 75
+             C91 84 86 91 77 94
+             C84 85 82 76 77 70
+             C74 67 70 65 64 65
+             H12 Z"/>
+  </g>
+</svg>

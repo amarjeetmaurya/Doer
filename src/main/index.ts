@@ -1,0 +1,131 @@
+import { app, shell, BrowserWindow, ipcMain } from 'electron'
+import { join } from 'path'
+import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import icon from '../../resources/icon.png?asset'
+import { DoerAgent, type AgentEvent } from './agent/agent'
+
+const agent = new DoerAgent()
+let mainWindow: BrowserWindow | null = null
+let approvalCounter = 1
+const pendingApprovals = new Map<number, (approved: boolean) => void>()
+
+function sendEvent(event: AgentEvent): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('doer:event', event)
+  }
+}
+
+function requestApproval(title: string, detail: string): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(false)
+  const id = approvalCounter++
+  mainWindow.webContents.send('doer:approval', { id, title, detail })
+  return new Promise<boolean>((resolve) => {
+    pendingApprovals.set(id, resolve)
+  })
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 540,
+    height: 600,
+    alwaysOnTop: true,
+    show: false,
+    autoHideMenuBar: true,
+    title: 'Doer',
+    backgroundColor: '#0f172a',
+    ...(process.platform === 'linux' ? { icon } : {}),
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false
+    }
+  })
+
+  mainWindow.on('ready-to-show', () => {
+    mainWindow?.show()
+  })
+
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
+
+  mainWindow.webContents.setWindowOpenHandler((details) => {
+    shell.openExternal(details.url)
+    return { action: 'deny' }
+  })
+
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+app.whenReady().then(() => {
+  electronApp.setAppUserModelId('ai.doer.agent')
+  agent.bridge.start()
+
+  app.on('browser-window-created', (_, window) => {
+    optimizer.watchWindowShortcuts(window)
+  })
+
+  ipcMain.handle('doer:status', () => ({
+    hasApiKey: agent.sarvam.hasApiKey(),
+    sessionCalls: agent.sarvam.sessionCalls,
+    sessionTokens: agent.sarvam.sessionTokens
+  }))
+
+  ipcMain.handle('doer:run', async (_event, command: string) => {
+    const trimmed = String(command ?? '').trim()
+    if (!trimmed) return { ok: false, text: 'Please enter a command.' }
+    const text = await agent.run(trimmed, sendEvent, requestApproval)
+    return {
+      ok: true,
+      text,
+      sessionCalls: agent.sarvam.sessionCalls,
+      sessionTokens: agent.sarvam.sessionTokens
+    }
+  })
+
+  ipcMain.handle('doer:stop', () => {
+    agent.stop()
+    for (const [id, resolve] of pendingApprovals) {
+      resolve(false)
+      pendingApprovals.delete(id)
+    }
+    return { stopped: true }
+  })
+
+  ipcMain.handle('doer:stt', async (_event, audioBytes: Uint8Array, mimeType: string) => {
+    const transcript = await agent.sarvam.transcribeAudio(audioBytes, mimeType)
+    return { transcript }
+  })
+
+  ipcMain.handle('doer:tts', async (_event, text: string) => {
+    const audioBase64 = await agent.sarvam.synthesizeSpeech(text)
+    return { audioBase64 }
+  })
+
+  ipcMain.handle('doer:approval-response', (_event, id: number, approved: boolean) => {
+    const resolve = pendingApprovals.get(id)
+    if (resolve) {
+      pendingApprovals.delete(id)
+      resolve(Boolean(approved))
+    }
+  })
+
+  createWindow()
+
+  app.on('activate', function () {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('before-quit', async () => {
+  await agent.shutdown()
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})

@@ -1,0 +1,34 @@
+node_modules
+dist
+out
+.DS_Store
+.eslintcache
+*.log*
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Python worker
+worker/.venv/
+__pycache__/
+*.pyc
+
+# Local DB / traces / cache
+*.db
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+.doer-cache.json
+logs/
+
+# Build caches
+*.tsbuildinfo
+
+# Local planning notes (keep off remote for now)
+AGENTS.md
+docs/
+
+Read.md

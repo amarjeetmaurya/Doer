@@ -1,44 +1,100 @@
-# Voice Desktop Assistant (Linux)
+# Doer
 
-A Linux-first desktop assistant built for the **Sarvam Year-End Hackathon 2026** (**Resolution 05: Stop Procrastinating**).
+**A Linux-first, Hinglish-friendly, voice-controlled desktop agent** powered by **Sarvam AI** — built for the **Sarvam Year-End Hackathon 2026** (*Stop Procrastinating* track).
 
-Designed to help stay focused and handle everyday browser and desktop tasks using natural **Hindi, English, and Hinglish** commands — powered by **Sarvam AI**.
+Speak in **Hindi, English, or Hinglish**, and **Doer** gets everyday tasks done across your **Brave/Chrome browser** and **Linux desktop** in seconds.
 
-## Current Status (Day 1)
-- Core Electron + React + TypeScript desktop app working locally on KDE Plasma (Wayland)
-- Browser bridge extension for Brave / Chrome (tab actions, navigation, typing, clicking, smooth auto-scroll)
-- Instant local fast-path for common commands + **Sarvam 105B** for multi-step tasks
-- Guardrails & approval prompts for risky commands
-- Next up: refining core actions and adding voice (**Saaras** STT + **Bulbul** TTS)
+---
 
-## Stack
-- **App:** Electron, React, TypeScript, Vite
-- **Browser:** Brave / Chrome Bridge extension (with Playwright fallback)
-- **Desktop:** Python AT-SPI2 worker
-- **AI:** Sarvam AI (`sarvam-105b`, with Saaras & Bulbul planned next)
+## Powered by Sarvam AI
 
-## Local Setup
+- **Saaras v4** — Hindi, English, and Hinglish speech-to-text (`codemix` mode)
+- **Sarvam 105B** — reasoning and task execution across browser and desktop apps
+- **Bulbul v4 Flash** — natural, concise spoken replies
 
-```bash
-pnpm install
-cp .env.example .env    # add your SARVAM_API_KEY
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+  user(["You (Voice or Text)"])
+  stt["Saaras v4<br/>Speech to Text"]
+  doer["Doer<br/>(Sarvam 105B)"]
+  browser["Brave / Chrome<br/>(Doer Bridge)"]
+  desktop["Linux Desktop<br/>(Apps & Accessibility)"]
+  tts["Bulbul v4 Flash<br/>Text to Speech"]
+
+  user -->|speak| stt --> doer
+  user -->|type| doer
+  doer <-->|tabs · click · type · scroll| browser
+  doer <-->|launch · control| desktop
+  doer --> tts --> user
 ```
 
-Python worker (Linux / system PyGObject):
+---
+
+## What Doer Can Do
+
+- **Voice & text commands** in Hindi, English, or Hinglish
+- **Real browser control** right inside your logged-in Brave or Chrome tabs (open sites, switch tabs, search, click, type, go back/forward, smooth auto-scroll)
+- **Desktop app launching & control** on Linux (KDE Plasma / Wayland)
+- **Built-in safety** — asks for confirmation before risky commands or sensitive actions, refuses password fields, and supports instant **Stop**
+
+---
+
+## Quick Setup
+
+### Requirements
+- Linux (tested on **CachyOS · KDE Plasma Wayland**)
+- **Node.js** + **pnpm**
+- **Python 3** with PyGObject (`Atspi` 2.0) and **uv**
+- **Brave** or **Google Chrome**
+- A **Sarvam AI API key**
+
+### 1. Install & configure
+```bash
+cd doer
+pnpm install
+cp .env.example .env
+# Add your SARVAM_API_KEY inside .env
+```
+
+### 2. Set up the Python accessibility helper
 ```bash
 uv venv worker/.venv --python /usr/bin/python3 --system-site-packages
+worker/.venv/bin/python worker/check_atspi.py
 ```
 
-Load the browser extension (optional, recommended for Brave/Chrome):
-1. Open `brave://extensions` or `chrome://extensions`
-2. Enable **Developer mode**
-3. Click **Load unpacked** and select `chrome-extension/`
+### 3. Load the **Doer Bridge** browser extension
+1. Open `brave://extensions` (or `chrome://extensions`).
+2. Turn on **Developer mode**.
+3. Click **Load unpacked** and select `doer/chrome-extension/`.
 
-Run:
+### 4. Start Doer
 ```bash
 pnpm dev
 ```
 
-## Notes
-- Local API keys (`.env`), logs (`logs/`), and cache files (`.skydive-cache.json`) are excluded from Git.
-# sarvam-hackathon
+---
+
+## Example Commands
+- *"YouTube kholo aur React hooks tutorial search karo"*
+- *"continue scrolling"* → *"slow scroll"* → *"stop"*
+- *"go back"* / *"go forward"* / *"list tabs"*
+- *"open wikipedia.org in a new tab, type Sarvam AI and press enter"*
+- *"is page ka short summary batao"*
+- *"open terminal"* / *"open vs code"* / *"list open windows"*
+
+---
+
+## Scripts
+```bash
+pnpm dev        # Run in development mode
+pnpm typecheck  # Type-check project
+pnpm lint       # Run ESLint
+pnpm build      # Build for production
+```
+
+## License
+Built for the Sarvam Year-End Hackathon 2026.

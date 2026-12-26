@@ -1,0 +1,207 @@
+import { WebSocketServer, type WebSocket } from 'ws'
+import {
+  READ_JS,
+  READ_LIMIT,
+  SNAPSHOT_JS,
+  formatSnapshot,
+  normalizeUrl,
+  type BrowserSnapshot
+} from './snapshot'
+
+const BRIDGE_PORT = 47822
+const BRIDGE_PATH = '/doer'
+
+interface PendingCall {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+export class ChromeBridge {
+  private wss: WebSocketServer | null = null
+  private client: WebSocket | null = null
+  private nextId = 1
+  private pending = new Map<number, PendingCall>()
+  private onStatusChange?: (connected: boolean) => void
+
+  constructor(onStatusChange?: (connected: boolean) => void) {
+    this.onStatusChange = onStatusChange
+  }
+
+  start(): void {
+    if (this.wss) return
+    try {
+      const wss = new WebSocketServer({
+        host: '127.0.0.1',
+        port: BRIDGE_PORT,
+        path: BRIDGE_PATH
+      })
+
+      wss.on('connection', (ws) => {
+        this.client = ws
+        this.onStatusChange?.(true)
+        console.log('[chrome-bridge] Brave/Chrome extension connected.')
+
+        ws.on('message', (raw) => {
+          let msg: Record<string, unknown>
+          try {
+            msg = JSON.parse(raw.toString()) as Record<string, unknown>
+          } catch {
+            return
+          }
+          if (msg.type === 'ping') {
+            ws.send(JSON.stringify({ type: 'pong' }))
+            return
+          }
+          if (msg.type === 'hello') return
+
+          const id = typeof msg.id === 'number' ? msg.id : null
+          if (id === null) return
+          const entry = this.pending.get(id)
+          if (!entry) return
+          this.pending.delete(id)
+          clearTimeout(entry.timer)
+
+          if (msg.ok) {
+            entry.resolve(msg.result)
+          } else {
+            entry.reject(new Error(String(msg.error ?? 'Bridge error')))
+          }
+        })
+
+        ws.on('close', () => {
+          if (this.client === ws) {
+            this.client = null
+            this.rejectAll(new Error('Browser extension disconnected.'))
+            this.onStatusChange?.(false)
+            console.log('[chrome-bridge] Brave/Chrome extension disconnected.')
+          }
+        })
+      })
+
+      wss.on('error', (err) => {
+        console.error('[chrome-bridge] Server error:', err.message)
+      })
+
+      this.wss = wss
+    } catch (err) {
+      console.error('[chrome-bridge] Failed to start:', err)
+    }
+  }
+
+  isConnected(): boolean {
+    return Boolean(this.client && this.client.readyState === 1)
+  }
+
+  private rejectAll(err: Error): void {
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer)
+      entry.reject(err)
+    }
+    this.pending.clear()
+  }
+
+  private call<T = unknown>(op: string, params: Record<string, unknown> = {}, timeoutMs = 20000): Promise<T> {
+    if (!this.client || this.client.readyState !== 1) {
+      return Promise.reject(new Error('Doer Bridge extension is not connected.'))
+    }
+    const id = this.nextId++
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`Browser bridge "${op}" timed out after ${timeoutMs}ms`))
+      }, timeoutMs)
+
+      this.pending.set(id, {
+        resolve: (v) => resolve(v as T),
+        reject,
+        timer
+      })
+
+      this.client!.send(JSON.stringify({ id, op, ...params }))
+    })
+  }
+
+  async open(target: string): Promise<BrowserSnapshot> {
+    const url = normalizeUrl(target)
+    await this.call('open', { url })
+    return this.snapshot()
+  }
+
+  async newTab(target: string): Promise<BrowserSnapshot> {
+    const url = normalizeUrl(target)
+    await this.call('newTab', { url })
+    return this.snapshot()
+  }
+
+  async listTabs(): Promise<{ active: number; tabs: Array<{ id: number; title?: string; url?: string }> }> {
+    return await this.call('tabs')
+  }
+
+  async switchTab(tabId: number): Promise<BrowserSnapshot> {
+    await this.call('switchTab', { tabId })
+    return this.snapshot()
+  }
+
+  async snapshot(): Promise<BrowserSnapshot> {
+    const snap = await this.call<BrowserSnapshot>('eval', { expression: SNAPSHOT_JS })
+    if (!snap || typeof snap.url !== 'string') {
+      throw new Error('Bridge snapshot returned empty result.')
+    }
+    return snap
+  }
+
+  async readText(): Promise<string> {
+    const text = await this.call<string>('eval', { expression: READ_JS })
+    return String(text ?? '').slice(0, READ_LIMIT)
+  }
+
+  async evalInPage<T = unknown>(expression: string): Promise<T> {
+    return await this.call<T>('eval', { expression })
+  }
+
+  async click(elementId: number): Promise<BrowserSnapshot> {
+    await this.call('click', { elementId })
+    return this.snapshot()
+  }
+
+  async type(elementId: number, text: string, pressEnter = false): Promise<BrowserSnapshot> {
+    await this.call('type', { elementId, text, pressEnter })
+    return this.snapshot()
+  }
+
+  async pressKey(key: string): Promise<BrowserSnapshot> {
+    await this.call('pressKey', { key })
+    return this.snapshot()
+  }
+
+  async scroll(direction: 'down' | 'up' = 'down', amount = 600): Promise<BrowserSnapshot> {
+    await this.call('scroll', { direction, amount })
+    return this.snapshot()
+  }
+
+  async autoScroll(
+    mode: 'start' | 'slower' | 'faster' | 'stop',
+    speed = 2.5,
+    direction: 'down' | 'up' = 'down'
+  ): Promise<{ active: boolean; speed?: number }> {
+    return await this.call('autoScroll', { mode, speed, direction })
+  }
+
+  async history(action: 'back' | 'forward' | 'reload'): Promise<BrowserSnapshot> {
+    await this.call('history', { action })
+    return this.snapshot()
+  }
+
+  formatSnapshot(snap: BrowserSnapshot): string {
+    return formatSnapshot(snap)
+  }
+
+  close(): void {
+    this.rejectAll(new Error('Bridge shut down.'))
+    this.client?.close()
+    this.client = null
+    this.wss?.close()
+    this.wss = null
+  }
+}

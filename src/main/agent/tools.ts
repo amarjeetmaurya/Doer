@@ -1,0 +1,414 @@
+import { exec as execCb, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { z } from 'zod'
+import type { ToolDefinition } from '../ai/sarvam'
+import type { BrowserController } from '../browser/playwright'
+import type { ChromeBridge } from '../browser/chrome-bridge'
+import type { AtspiClient } from '../desktop/atspi'
+import { checkShellCommand } from '../core/safety'
+import { listSkillSummaries, runSkill } from './skills'
+
+const execAsync = promisify(execCb)
+
+export type ApprovalHandler = (title: string, detail: string) => Promise<boolean>
+
+export const ElementIdSchema = z.object({ element_id: z.number() })
+export const TabIdSchema = z.object({ tab_id: z.number() })
+export const KeySchema = z.object({ key: z.string() })
+export const BrowserOpenSchema = z.object({ target: z.string() })
+export const BrowserTypeSchema = z.object({
+  element_id: z.number(),
+  text: z.string(),
+  press_enter: z.boolean().optional()
+})
+export const HistorySchema = z.object({ action: z.enum(['back', 'forward', 'reload']) })
+export const BrowserScrollSchema = z.object({ direction: z.enum(['down', 'up']).optional() })
+export const AtspiTreeSchema = z.object({ app_name: z.string().optional() })
+export const AtspiSetTextSchema = z.object({ element_id: z.number(), text: z.string() })
+export const CommandSchema = z.object({ command: z.string() })
+export const FinishSchema = z.object({ message: z.string() })
+export const RunSkillSchema = z.object({
+  name: z.string(),
+  args: z.record(z.string(), z.unknown()).optional()
+})
+
+export const APP_ALIASES: Record<string, string> = {
+  vscode: 'code',
+  'vs code': 'code',
+  'visual studio code': 'code',
+  terminal: 'konsole',
+  files: 'dolphin',
+  'file manager': 'dolphin'
+}
+
+export const BLOCKED_BROWSER_APPS = new Set([
+  'firefox',
+  'chrome',
+  'google-chrome',
+  'chromium',
+  'brave',
+  'edge',
+  'opera'
+])
+
+export const TOOLS: ToolDefinition[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'browser_open',
+      description: 'Open URL/query in current tab; returns elements.',
+      parameters: {
+        type: 'object',
+        properties: { target: { type: 'string' } },
+        required: ['target']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_new_tab',
+      description: 'Open URL/query in a new tab; returns elements.',
+      parameters: {
+        type: 'object',
+        properties: { target: { type: 'string' } },
+        required: ['target']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_list_tabs',
+      description: 'List open browser tabs with tab_id, title, url.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_switch_tab',
+      description: 'Switch to open tab by tab_id.',
+      parameters: {
+        type: 'object',
+        properties: { tab_id: { type: 'number' } },
+        required: ['tab_id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_press_key',
+      description: 'Press key (Enter, Escape, Tab, ArrowDown).',
+      parameters: {
+        type: 'object',
+        properties: { key: { type: 'string' } },
+        required: ['key']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_snapshot',
+      description: 'Get numbered interactive elements of current page.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_read_text',
+      description: 'Read visible text of current page.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_click',
+      description: 'Click browser element [id].',
+      parameters: {
+        type: 'object',
+        properties: { element_id: { type: 'number' } },
+        required: ['element_id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_type',
+      description: 'Type into browser input [id].',
+      parameters: {
+        type: 'object',
+        properties: {
+          element_id: { type: 'number' },
+          text: { type: 'string' },
+          press_enter: { type: 'boolean' }
+        },
+        required: ['element_id', 'text']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_history',
+      description: 'Go back, forward, or reload current tab.',
+      parameters: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['back', 'forward', 'reload'] } },
+        required: ['action']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_scroll',
+      description: 'Scroll page down or up.',
+      parameters: {
+        type: 'object',
+        properties: { direction: { type: 'string', enum: ['down', 'up'] } }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atspi_list_windows',
+      description: 'List Linux desktop apps/windows via AT-SPI2.',
+      parameters: { type: 'object', properties: {} }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atspi_get_tree',
+      description: 'Get numbered UI elements of a Linux app.',
+      parameters: {
+        type: 'object',
+        properties: { app_name: { type: 'string' } }
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atspi_invoke',
+      description: 'Activate desktop element [id].',
+      parameters: {
+        type: 'object',
+        properties: { element_id: { type: 'number' } },
+        required: ['element_id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'atspi_set_text',
+      description: 'Set text in desktop input [id].',
+      parameters: {
+        type: 'object',
+        properties: { element_id: { type: 'number' }, text: { type: 'string' } },
+        required: ['element_id', 'text']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'open_app',
+      description: 'Launch non-browser Linux app (e.g. code, konsole, dolphin).',
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string' } },
+        required: ['command']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'shell_run',
+      description: 'Run shell command (risky ones ask approval).',
+      parameters: {
+        type: 'object',
+        properties: { command: { type: 'string' } },
+        required: ['command']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_skill',
+      description: `Run a fast built-in workflow skill. Available: ${listSkillSummaries()}`,
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          args: { type: 'object' }
+        },
+        required: ['name']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'finish',
+      description: 'Finish and give a short plain spoken reply.',
+      parameters: {
+        type: 'object',
+        properties: { message: { type: 'string' } },
+        required: ['message']
+      }
+    }
+  }
+]
+
+export interface ToolContext {
+  activeBrowser: BrowserController | ChromeBridge
+  atspi: AtspiClient
+  onApproval?: ApprovalHandler
+  getLastUrl: () => string
+  setLastUrl: (url: string) => void
+}
+
+export async function executeTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<string> {
+  const b = ctx.activeBrowser
+  switch (name) {
+    case 'browser_open': {
+      const { target } = BrowserOpenSchema.parse(rawArgs)
+      const snap = await b.open(target)
+      const prev = ctx.getLastUrl()
+      if (prev && prev === snap.url) {
+        return `ALREADY_OPEN: You already opened ${snap.url}. Do NOT call browser_open again — call finish now with a short reply.`
+      }
+      ctx.setLastUrl(snap.url)
+      return `OPENED SUCCESSFULLY: ${snap.url}\n(If this URL satisfies the user request, call finish immediately.)\n${b.formatSnapshot(snap)}`
+    }
+    case 'browser_new_tab': {
+      const { target } = BrowserOpenSchema.parse(rawArgs)
+      const snap = await b.newTab(target)
+      ctx.setLastUrl(snap.url)
+      return `OPENED IN NEW TAB: ${snap.url}\n(If this URL satisfies the user request, call finish immediately.)\n${b.formatSnapshot(snap)}`
+    }
+    case 'browser_list_tabs': {
+      const res = await b.listTabs()
+      const lines = res.tabs.map(
+        (t) => `${t.id === res.active ? '* ' : '  '}[${t.id}] ${t.title || '(untitled)'} — ${t.url || ''}`
+      )
+      return lines.length ? lines.join('\n') : '(no open tabs)'
+    }
+    case 'browser_switch_tab': {
+      const { tab_id } = TabIdSchema.parse(rawArgs)
+      const snap = await b.switchTab(tab_id)
+      return `SWITCHED TO TAB [${tab_id}]: ${snap.url}\n${b.formatSnapshot(snap)}`
+    }
+    case 'browser_press_key': {
+      const { key } = KeySchema.parse(rawArgs)
+      const snap = await b.pressKey(key)
+      return b.formatSnapshot(snap)
+    }
+    case 'browser_snapshot': {
+      const snap = await b.snapshot()
+      return b.formatSnapshot(snap)
+    }
+    case 'browser_read_text': {
+      return await b.readText()
+    }
+    case 'browser_click': {
+      const { element_id } = ElementIdSchema.parse(rawArgs)
+      const snap = await b.click(element_id)
+      return b.formatSnapshot(snap)
+    }
+    case 'browser_type': {
+      const { element_id, text, press_enter } = BrowserTypeSchema.parse(rawArgs)
+      const snap = await b.type(element_id, text, press_enter ?? false)
+      const prefix = press_enter
+        ? `TYPED AND PRESSED ENTER: "${text}" into [${element_id}]. Do NOT repeat this send — call finish if the task is done.\n`
+        : ''
+      return `${prefix}${b.formatSnapshot(snap)}`
+    }
+    case 'browser_history': {
+      const { action } = HistorySchema.parse(rawArgs)
+      const snap = await b.history(action)
+      return `HISTORY ${action.toUpperCase()}: ${snap.url}\n${b.formatSnapshot(snap)}`
+    }
+    case 'browser_scroll': {
+      const { direction } = BrowserScrollSchema.parse(rawArgs)
+      const snap = await b.scroll(direction ?? 'down')
+      return b.formatSnapshot(snap)
+    }
+    case 'atspi_list_windows': {
+      const res = await ctx.atspi.listWindows()
+      return JSON.stringify(res.apps, null, 2)
+    }
+    case 'atspi_get_tree': {
+      const { app_name } = AtspiTreeSchema.parse(rawArgs)
+      const tree = await ctx.atspi.getTree(app_name)
+      return `Window: ${tree.window || '(none)'}\n${tree.elements.join('\n') || tree.note || '(empty)'}`
+    }
+    case 'atspi_invoke': {
+      const { element_id } = ElementIdSchema.parse(rawArgs)
+      const res = await ctx.atspi.invoke(element_id)
+      return JSON.stringify(res)
+    }
+    case 'atspi_set_text': {
+      const { element_id, text } = AtspiSetTextSchema.parse(rawArgs)
+      const res = await ctx.atspi.setText(element_id, text)
+      return JSON.stringify(res)
+    }
+    case 'run_skill': {
+      const { name: skillName, args } = RunSkillSchema.parse(rawArgs)
+      const res = await runSkill(skillName, args ?? {}, {
+        browser: b,
+        onApproval: ctx.onApproval
+      })
+      return res.ok
+        ? `SKILL OK: ${res.message}\n(Answer the user's question concisely using the result above via finish.)`
+        : `SKILL FAILED: ${res.message}\n(If a visible server/channel list above clearly matches what the user meant, retry the skill ONCE with that exact name; otherwise call finish honestly — do NOT click randomly.)`
+    }
+    case 'open_app': {
+      const { command } = CommandSchema.parse(rawArgs)
+      const normalized = command.toLowerCase().trim()
+      if (BLOCKED_BROWSER_APPS.has(normalized)) {
+        return 'BLOCKED: Do not launch a separate browser app for web tasks. Use browser_open / browser_* tools instead.'
+      }
+      const resolved = APP_ALIASES[normalized] ?? command.trim()
+      const check = checkShellCommand(resolved)
+      if (check.needsApproval) {
+        const ok = ctx.onApproval
+          ? await ctx.onApproval('Approve launching app?', `${resolved}\n(${check.reason})`)
+          : false
+        if (!ok) return 'CANCELLED: User did not approve launching that command.'
+      }
+      const child = spawn(resolved, [], { detached: true, stdio: 'ignore', shell: true })
+      child.unref()
+      return `Launched "${resolved}".`
+    }
+    case 'shell_run': {
+      const { command } = CommandSchema.parse(rawArgs)
+      const check = checkShellCommand(command)
+      if (check.needsApproval) {
+        const ok = ctx.onApproval
+          ? await ctx.onApproval('Approve shell command?', `${command}\n(${check.reason})`)
+          : false
+        if (!ok) return 'CANCELLED: User denied this risky command.'
+      }
+      const { stdout, stderr } = await execAsync(command, { timeout: 15000 })
+      return (
+        [stdout.trim(), stderr.trim() ? `stderr: ${stderr.trim()}` : '']
+          .filter(Boolean)
+          .join('\n') || '(command completed with no output)'
+      )
+    }
+    default:
+      return `ERROR: Unknown tool "${name}".`
+  }
+}

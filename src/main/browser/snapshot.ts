@@ -1,0 +1,137 @@
+const MAX_ELEMENTS = 80
+export const READ_LIMIT = 8000
+
+// Ported from Vani (vani/browser.py): marks visible interactive elements with data-doer-id
+// and returns a compact numbered text list so the LLM never needs screenshots.
+export const SNAPSHOT_JS = `
+(() => {
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,' +
+    '[role=button],[role=link],[role=tab],[role=menuitem],[role=treeitem],[role=checkbox],[role=radio],' +
+    '[role=combobox],[role=textbox],[role=option],[role=switch],[data-list-item-id^="guildsnav___"],[contenteditable=""],[contenteditable=true]';
+  document.querySelectorAll('[data-doer-id]').forEach(e => e.removeAttribute('data-doer-id'));
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const out = [];
+  let n = 0;
+  // Prioritize editable inputs & textboxes FIRST so chat boxes (Discord, Slack, WhatsApp, Gmail, X)
+  // are never cut off by dense sidebars or navigation links.
+  const all = Array.from(document.querySelectorAll(sel));
+  const priorityOf = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const ce = el.getAttribute('contenteditable');
+    if (tag === 'input' || tag === 'textarea' || role === 'textbox' || role === 'combobox' || ce === '' || ce === 'true') return 0;
+    if (role === 'treeitem' || (el.getAttribute('data-list-item-id') || '').startsWith('guildsnav___')) return 1;
+    return 2;
+  };
+  const ordered = all
+    .map((el, idx) => ({ el, idx, p: priorityOf(el) }))
+    .sort((a, b) => a.p - b.p || a.idx - b.idx)
+    .map((x) => x.el);
+  for (const el of ordered) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || parseFloat(cs.opacity) === 0) continue;
+    if (el.disabled) continue;
+
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const role = el.getAttribute('role') ||
+      (tag === 'a' ? 'link' : tag === 'textarea' ? 'textbox' : tag === 'input' ? (type || 'text') :
+        (el.getAttribute('data-list-item-id') || '').startsWith('guildsnav___') ? 'treeitem' : tag);
+
+    let label = el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') ||
+      el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '';
+    if (!label && tag === 'input' && (type === 'submit' || type === 'button')) label = el.value || '';
+    if (!label) {
+      const img = el.querySelector('img[alt]');
+      if (img) label = img.alt;
+    }
+    if (!label) {
+      const ariaChild = el.querySelector('[aria-label]');
+      if (ariaChild) label = ariaChild.getAttribute('aria-label') || '';
+    }
+    label = String(label).replace(/\\s+/g, ' ').trim().slice(0, 80);
+
+    let extra = '';
+    const isPassword = type === 'password';
+    const isText = !isPassword && (tag === 'textarea' ||
+      (tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'file', 'range', 'color'].includes(type)));
+    if (isPassword) {
+      extra += ' (password - do not type)';
+    } else if (isText) {
+      const v = String(el.value || '').slice(0, 40);
+      if (v) extra += ' value="' + v + '"';
+      const ph = el.getAttribute('placeholder');
+      if (ph && ph.trim() !== label) extra += ' placeholder="' + ph.slice(0, 40) + '"';
+    }
+    if (type === 'checkbox' || type === 'radio') extra += el.checked ? ' checked' : ' unchecked';
+
+    const ac = el.getAttribute('aria-checked');
+    if (ac !== null && type !== 'checkbox' && type !== 'radio') {
+      extra += ac === 'true' ? ' checked' : ac === 'mixed' ? ' partly-checked' : ' unchecked';
+    }
+    if (el.getAttribute('aria-selected') === 'true') extra += ' selected';
+    if (el.getAttribute('aria-pressed') === 'true') extra += ' pressed';
+    const ae = el.getAttribute('aria-expanded');
+    if (ae !== null) extra += ae === 'true' ? ' expanded' : ' collapsed';
+
+    if (['checkbox', 'radio', 'switch', 'button'].includes(role)) {
+      const row = el.closest('tr,[role=row],li,[role=listitem],[role=option]');
+      if (row && row !== el) {
+        const rt = String(row.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 70);
+        if (rt && rt !== label) extra += ' (in row: "' + rt + '")';
+      }
+    }
+    if (tag === 'select' && el.selectedOptions && el.selectedOptions.length) {
+      extra += ' selected="' + el.selectedOptions[0].text.slice(0, 40) + '"';
+    }
+    if (!label && !extra && (role === 'link' || role === 'div' || role === 'span')) continue;
+
+    n++;
+    el.setAttribute('data-doer-id', String(n));
+    out.push('[' + n + '] ' + role + ' "' + label + '"' + extra);
+    if (n >= ${MAX_ELEMENTS}) break;
+  }
+  return {
+    title: document.title,
+    url: location.href,
+    scrollY: Math.round(window.scrollY),
+    scrollMax: Math.max(0, Math.round(document.documentElement.scrollHeight - vh)),
+    items: out
+  };
+})()
+`
+
+export const READ_JS = `
+(() => {
+  const root = document.querySelector('main') || document.body;
+  return (root ? root.innerText : '').replace(/\\n\\s*\\n+/g, '\\n').trim();
+})()
+`
+
+export function normalizeUrl(target: string): string {
+  const t = target.trim()
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) || /^(about|data|chrome):/.test(t)) {
+    return t
+  }
+  if (!t.includes(' ') && t.includes('.')) {
+    return `https://${t}`
+  }
+  return `https://www.google.com/search?q=${encodeURIComponent(t)}`
+}
+
+export interface BrowserSnapshot {
+  title: string
+  url: string
+  scrollY: number
+  scrollMax: number
+  items: string[]
+}
+
+export function formatSnapshot(snap: BrowserSnapshot): string {
+  const header = `Page: ${snap.title || '(untitled)'}\nURL: ${snap.url}\nScroll: ${snap.scrollY}/${snap.scrollMax}`
+  const body = snap.items.length ? snap.items.join('\n') : '(no visible interactive elements)'
+  return `${header}\n${body}`
+}
