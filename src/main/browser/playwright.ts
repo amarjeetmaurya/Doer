@@ -5,12 +5,13 @@ import {
   SNAPSHOT_JS,
   formatSnapshot,
   normalizeUrl,
+  type BrowserDriver,
   type BrowserSnapshot
 } from './snapshot'
 
-export { READ_JS, SNAPSHOT_JS, normalizeUrl, type BrowserSnapshot }
+export { READ_JS, SNAPSHOT_JS, normalizeUrl, type BrowserDriver, type BrowserSnapshot }
 
-export class BrowserController {
+export class BrowserController implements BrowserDriver {
   private browser: Browser | null = null
   private context: BrowserContext | null = null
   private page: Page | null = null
@@ -41,7 +42,10 @@ export class BrowserController {
 
   async newTab(target: string): Promise<BrowserSnapshot> {
     await this.ensurePage()
-    const ctx = this.context!
+    const ctx = this.context
+    if (!ctx) {
+      throw new Error('Browser context was not initialized.')
+    }
     this.page = await ctx.newPage()
     const url = normalizeUrl(target)
     await this.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20000 })

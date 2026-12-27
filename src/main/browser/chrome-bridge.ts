@@ -1,12 +1,24 @@
 import { WebSocketServer, type WebSocket } from 'ws'
+import { z } from 'zod'
 import {
   READ_JS,
   READ_LIMIT,
   SNAPSHOT_JS,
   formatSnapshot,
   normalizeUrl,
+  type BrowserDriver,
   type BrowserSnapshot
 } from './snapshot'
+
+const BridgeMessageSchema = z.union([
+  z.object({ type: z.enum(['ping', 'hello']) }),
+  z.object({
+    id: z.number().int().positive(),
+    ok: z.boolean(),
+    result: z.unknown().optional(),
+    error: z.unknown().optional()
+  })
+])
 
 const BRIDGE_PORT = 47822
 const BRIDGE_PATH = '/doer'
@@ -17,7 +29,7 @@ interface PendingCall {
   timer: NodeJS.Timeout
 }
 
-export class ChromeBridge {
+export class ChromeBridge implements BrowserDriver {
   private wss: WebSocketServer | null = null
   private client: WebSocket | null = null
   private nextId = 1
@@ -37,29 +49,37 @@ export class ChromeBridge {
         path: BRIDGE_PATH
       })
 
-      wss.on('connection', (ws) => {
+      wss.on('connection', (ws, req) => {
+        const origin = req.headers.origin ?? ''
+        if (!origin.startsWith('chrome-extension://')) {
+          console.warn(`[chrome-bridge] Rejected unauthorized WS origin: "${origin}"`)
+          ws.close(1008, 'Forbidden origin')
+          return
+        }
         this.client = ws
         this.onStatusChange?.(true)
         console.log('[chrome-bridge] Brave/Chrome extension connected.')
 
         ws.on('message', (raw) => {
-          let msg: Record<string, unknown>
+          let parsedJson: unknown
           try {
-            msg = JSON.parse(raw.toString()) as Record<string, unknown>
+            parsedJson = JSON.parse(raw.toString())
           } catch {
             return
           }
-          if (msg.type === 'ping') {
-            ws.send(JSON.stringify({ type: 'pong' }))
+          const parsed = BridgeMessageSchema.safeParse(parsedJson)
+          if (!parsed.success) return
+          const msg = parsed.data
+          if ('type' in msg) {
+            if (msg.type === 'ping') {
+              ws.send(JSON.stringify({ type: 'pong' }))
+            }
             return
           }
-          if (msg.type === 'hello') return
 
-          const id = typeof msg.id === 'number' ? msg.id : null
-          if (id === null) return
-          const entry = this.pending.get(id)
+          const entry = this.pending.get(msg.id)
           if (!entry) return
-          this.pending.delete(id)
+          this.pending.delete(msg.id)
           clearTimeout(entry.timer)
 
           if (msg.ok) {
@@ -102,7 +122,8 @@ export class ChromeBridge {
   }
 
   private call<T = unknown>(op: string, params: Record<string, unknown> = {}, timeoutMs = 20000): Promise<T> {
-    if (!this.client || this.client.readyState !== 1) {
+    const ws = this.client
+    if (!ws || ws.readyState !== 1) {
       return Promise.reject(new Error('Doer Bridge extension is not connected.'))
     }
     const id = this.nextId++
@@ -118,7 +139,7 @@ export class ChromeBridge {
         timer
       })
 
-      this.client!.send(JSON.stringify({ id, op, ...params }))
+      ws.send(JSON.stringify({ id, op, ...params }))
     })
   }
 

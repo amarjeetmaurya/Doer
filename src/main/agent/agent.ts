@@ -3,15 +3,15 @@ import { SarvamClient, type ChatMessage } from '../ai/sarvam'
 import { ChromeBridge } from '../browser/chrome-bridge'
 import { BrowserController } from '../browser/playwright'
 import { logLine } from '../core/logger'
-import { checkIrreversibleAction, checkShellCommand } from '../core/safety'
+import { checkClickAction, checkShellCommand } from '../core/safety'
 import { AtspiClient } from '../desktop/atspi'
 import { matchFastPath, rememberFastPath } from './fastpath'
 import { buildSystemPrompt } from './prompt'
 import {
   detectScriptLanguage,
-  type LanguagePreference,
-  type SupportedLanguageCode
+  type LanguagePreference
 } from '../../shared/languages'
+import type { DoerEvent } from '../../shared/ipc'
 import {
   APP_ALIASES,
   BLOCKED_BROWSER_APPS,
@@ -28,18 +28,7 @@ import {
 const MAX_STEPS = 10
 const MAX_OUTPUT_CHARS = 2500
 
-export type AgentEvent =
-  | { type: 'status'; text: string }
-  | { type: 'step'; step: number; tool: string; summary: string }
-  | {
-      type: 'result'
-      text: string
-      steps: number
-      calls: number
-      tokens: number
-      lang?: SupportedLanguageCode
-    }
-  | { type: 'error'; text: string }
+export type AgentEvent = DoerEvent
 
 export type { ApprovalHandler }
 
@@ -197,10 +186,10 @@ export class DoerAgent {
               text: `↳ no single exact match for "${fast.query}" — asking Sarvam 105B...`
             })
           } else {
-            const safety = checkIrreversibleAction(match.label)
+            const safety = checkClickAction(match.label, snap.url)
             if (safety.needsApproval) {
               const ok = onApproval
-                ? await onApproval('Approve clicking element?', `"${match.label}"\n(${safety.reason})`)
+                ? await onApproval(safety.title ?? 'Approve clicking element?', `"${match.label}"\n(${safety.reason})`)
                 : false
               if (!ok) {
                 const msg = 'Cancelled clicking that element.'
@@ -330,7 +319,10 @@ export class DoerAgent {
           }
         }
         if (fast.kind === 'open_app') {
-          const child = spawn(fast.command, [], { detached: true, stdio: 'ignore', shell: true })
+          if (!/^[a-zA-Z0-9._-]+$/.test(fast.command)) {
+            throw new Error(`Blocked invalid cached app executable: "${fast.command}"`)
+          }
+          const child = spawn(fast.command, [], { detached: true, stdio: 'ignore', shell: false })
           child.unref()
           onEvent?.({ type: 'status', text: `↳ open_app: Launched "${fast.command}"` })
           onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
@@ -516,14 +508,15 @@ export class DoerAgent {
           logLine('tool', `step=${step} name=${name} args=${JSON.stringify(args)} -> ${firstLine}`)
           onEvent?.({ type: 'status', text: `↳ ${name}: ${firstLine}` })
 
-          // Stop immediately if the user clicked Deny or a skill detected an ambiguous target / login screen.
+          // Stop immediately if the user denied an approval popup or a skill hit an ambiguous target / login screen.
           if (
-            name === 'run_skill' &&
-            (output.startsWith('SKILL FAILED: Cancelled') ||
-              output.startsWith('SKILL FAILED: Ambiguous server') ||
-              output.startsWith('SKILL FAILED: Login required'))
+            (name === 'run_skill' &&
+              (output.startsWith('SKILL FAILED: Cancelled') ||
+                output.startsWith('SKILL FAILED: Ambiguous server') ||
+                output.startsWith('SKILL FAILED: Login required'))) ||
+            output.startsWith('CANCELLED: User denied')
           ) {
-            const msg = output.split('\n')[0].replace(/^SKILL FAILED:\s*/, '')
+            const msg = output.split('\n')[0].replace(/^(?:SKILL FAILED|CANCELLED):\s*/, '')
             logLine('run', `STOPPED steps=${step} calls=${this.sarvam.sessionCalls - startCalls} tokens=${this.sarvam.sessionTokens - startTokens}`)
             this.rememberTurn(instruction, msg)
             onEvent?.({

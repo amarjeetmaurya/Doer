@@ -111,10 +111,30 @@ export const READ_JS = `
 })()
 `
 
+const SAFE_SCHEME_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):/
+const LOCAL_HOST_PORT_RE = /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i
+
+export function isSafeBrowserTarget(target: string): boolean {
+  const t = target.trim()
+  if (!t) return false
+  if (LOCAL_HOST_PORT_RE.test(t)) return true
+  const m = t.match(SAFE_SCHEME_RE)
+  if (!m) return true
+  const scheme = m[1].toLowerCase()
+  if (scheme === 'http' || scheme === 'https') return true
+  return t.toLowerCase() === 'about:blank'
+}
+
 export function normalizeUrl(target: string): string {
   const t = target.trim()
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(t) || /^(about|data|chrome):/.test(t)) {
+  if (!isSafeBrowserTarget(t)) {
+    throw new Error(`Blocked unsafe URL target: "${t.slice(0, 80)}" (only http/https URLs or search queries are allowed).`)
+  }
+  if (/^https?:\/\//i.test(t) || t.toLowerCase() === 'about:blank') {
     return t
+  }
+  if (LOCAL_HOST_PORT_RE.test(t)) {
+    return `http://${t}`
   }
   if (!t.includes(' ') && t.includes('.')) {
     return `https://${t}`
@@ -128,6 +148,33 @@ export interface BrowserSnapshot {
   scrollY: number
   scrollMax: number
   items: string[]
+}
+
+export interface BrowserTabInfo {
+  id: number
+  title?: string
+  url?: string
+}
+
+export interface BrowserDriver {
+  open(target: string): Promise<BrowserSnapshot>
+  newTab(target: string): Promise<BrowserSnapshot>
+  listTabs(): Promise<{ active: number; tabs: BrowserTabInfo[] }>
+  switchTab(tabId: number): Promise<BrowserSnapshot>
+  snapshot(): Promise<BrowserSnapshot>
+  readText(): Promise<string>
+  evalInPage<T = unknown>(expression: string): Promise<T>
+  click(elementId: number): Promise<BrowserSnapshot>
+  type(elementId: number, text: string, pressEnter?: boolean): Promise<BrowserSnapshot>
+  pressKey(key: string): Promise<BrowserSnapshot>
+  scroll(direction?: 'down' | 'up', amount?: number): Promise<BrowserSnapshot>
+  autoScroll(
+    mode: 'start' | 'slower' | 'faster' | 'stop',
+    speed?: number,
+    direction?: 'down' | 'up'
+  ): Promise<{ active: boolean; speed?: number }>
+  history(action: 'back' | 'forward' | 'reload'): Promise<BrowserSnapshot>
+  formatSnapshot(snap: BrowserSnapshot): string
 }
 
 export function formatSnapshot(snap: BrowserSnapshot): string {

@@ -49,6 +49,12 @@ export interface ChatCompletionResult {
 
 const DEFAULT_BASE_URL = 'https://api.sarvam.ai/v2'
 const DEFAULT_MODEL = 'sarvam-105b-conversations'
+const REQUEST_TIMEOUT_MS = 30000
+
+function withTimeout(signal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
 
 export class SarvamClient {
   private readonly apiKey: string
@@ -112,7 +118,7 @@ export class SarvamClient {
         'Content-Type': 'application/json'
       },
       body: JSON.stringify(body),
-      signal
+      signal: withTimeout(signal)
     })
 
     if (!res.ok) {
@@ -201,7 +207,7 @@ export class SarvamClient {
         'api-subscription-key': this.apiKey
       },
       body: form,
-      signal
+      signal: withTimeout(signal)
     })
 
     if (!res.ok) {
@@ -255,7 +261,7 @@ export class SarvamClient {
         pace: 1.05,
         enable_preprocessing: true
       }),
-      signal
+      signal: withTimeout(signal)
     })
 
     if (!res.ok) {

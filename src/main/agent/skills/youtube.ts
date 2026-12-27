@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { logLine } from '../../core/logger'
 import type { SkillDefinition } from './helpers'
 
@@ -55,6 +56,10 @@ export const youtubeSkills: Record<string, SkillDefinition> = {
   youtube_search_and_play: {
     name: 'youtube_search_and_play',
     description: 'Search YouTube and play the matching video or livestream (1-based index, default 1). Args: { query, index? }.',
+    argsSchema: z.object({
+      query: z.string().trim().min(1).max(200),
+      index: z.number().int().min(1).max(8).optional()
+    }),
     run: async (args, ctx) => {
       const query = String(args.query ?? '').trim()
       if (!query) {

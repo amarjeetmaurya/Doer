@@ -54,8 +54,19 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (/^https?:\/\//i.test(details.url)) {
+      void shell.openExternal(details.url)
+    }
     return { action: 'deny' }
+  })
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const devUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+    const allowedDev = devUrl && targetUrl.startsWith(devUrl)
+    const allowedFile = targetUrl.startsWith('file://')
+    if (!allowedDev && !allowedFile) {
+      event.preventDefault()
+    }
   })
 
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
@@ -82,6 +93,7 @@ app.whenReady().then(() => {
   ipcMain.handle('doer:run', async (_event, command: string, languagePref?: string) => {
     const trimmed = String(command ?? '').trim()
     if (!trimmed) return { ok: false, text: 'Please enter a command.' }
+    if (trimmed.length > 2000) return { ok: false, text: 'Command is too long (max 2,000 characters).' }
     const lang: LanguagePreference = isLanguagePreference(languagePref) ? languagePref : 'auto'
     const text = await agent.run(trimmed, sendEvent, requestApproval, lang)
     return {
@@ -104,6 +116,12 @@ app.whenReady().then(() => {
   ipcMain.handle(
     'doer:stt',
     async (_event, audioBytes: Uint8Array, mimeType: string, languagePref?: string) => {
+      if (!(audioBytes instanceof Uint8Array) || audioBytes.byteLength === 0) {
+        throw new Error('Empty audio payload.')
+      }
+      if (audioBytes.byteLength > 25 * 1024 * 1024) {
+        throw new Error('Audio clip exceeds 25 MB limit.')
+      }
       const lang: LanguagePreference = isLanguagePreference(languagePref) ? languagePref : 'auto'
       return await agent.sarvam.transcribeAudio(audioBytes, mimeType, lang)
     }

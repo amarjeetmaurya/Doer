@@ -2,33 +2,42 @@ import { exec as execCb, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import type { ToolDefinition } from '../ai/sarvam'
-import type { BrowserController } from '../browser/playwright'
-import type { ChromeBridge } from '../browser/chrome-bridge'
+import { isSafeBrowserTarget, type BrowserDriver } from '../browser/snapshot'
 import type { AtspiClient } from '../desktop/atspi'
-import { checkShellCommand } from '../core/safety'
+import { checkClickAction, checkShellCommand } from '../core/safety'
 import { listSkillSummaries, runSkill } from './skills'
 
 const execAsync = promisify(execCb)
 
-export type ApprovalHandler = (title: string, detail: string) => Promise<boolean>
+export type ApprovalHandler = (tiokeytle: string, detail: string) => Promise<boolean>
 
-export const ElementIdSchema = z.object({ element_id: z.number() })
-export const TabIdSchema = z.object({ tab_id: z.number() })
-export const KeySchema = z.object({ key: z.string() })
-export const BrowserOpenSchema = z.object({ target: z.string() })
+export const ElementIdSchema = z.object({ element_id: z.number().int().positive() })
+export const TabIdSchema = z.object({ tab_id: z.number().int().positive() })
+export const KeySchema = z.object({ key: z.string().trim().min(1).max(32) })
+export const BrowserOpenSchema = z.object({
+  target: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2048)
+    .refine(isSafeBrowserTarget, 'Only http/https URLs, domains, or search queries are allowed.')
+})
 export const BrowserTypeSchema = z.object({
-  element_id: z.number(),
-  text: z.string(),
+  element_id: z.number().int().positive(),
+  text: z.string().max(4000),
   press_enter: z.boolean().optional()
 })
 export const HistorySchema = z.object({ action: z.enum(['back', 'forward', 'reload']) })
 export const BrowserScrollSchema = z.object({ direction: z.enum(['down', 'up']).optional() })
-export const AtspiTreeSchema = z.object({ app_name: z.string().optional() })
-export const AtspiSetTextSchema = z.object({ element_id: z.number(), text: z.string() })
-export const CommandSchema = z.object({ command: z.string() })
-export const FinishSchema = z.object({ message: z.string() })
+export const AtspiTreeSchema = z.object({ app_name: z.string().trim().min(1).max(120).optional() })
+export const AtspiSetTextSchema = z.object({
+  element_id: z.number().int().positive(),
+  text: z.string().max(4000)
+})
+export const CommandSchema = z.object({ command: z.string().trim().min(1).max(1000) })
+export const FinishSchema = z.object({ message: z.string().trim().min(1).max(500) })
 export const RunSkillSchema = z.object({
-  name: z.string(),
+  name: z.string().trim().min(1).max(80),
   args: z.record(z.string(), z.unknown()).optional()
 })
 
@@ -272,7 +281,7 @@ export const TOOLS: ToolDefinition[] = [
 ]
 
 export interface ToolContext {
-  activeBrowser: BrowserController | ChromeBridge
+  activeBrowser: BrowserDriver
   atspi: AtspiClient
   onApproval?: ApprovalHandler
   getLastUrl: () => string
@@ -340,6 +349,34 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'browser_click': {
       const { element_id } = ElementIdSchema.parse(rawArgs)
+      const meta = await b
+        .evalInPage<{ label: string; url: string }>(`(() => {
+          const el = document.querySelector('[data-doer-id="${Number(element_id)}"]');
+          if (!el) return { label: '', url: location.href };
+          const raw = el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || '';
+          return { label: String(raw).replace(/\\s+/g, ' ').trim().slice(0, 120), url: location.href };
+        })()`)
+        .catch(() => null)
+      if (meta?.label) {
+        const check = checkClickAction(meta.label, meta.url)
+        if (check.needsApproval) {
+          let host = ''
+          try {
+            host = meta.url ? `Site: ${new URL(meta.url).hostname}\n` : ''
+          } catch {
+            // Ignore URL parse errors
+          }
+          const ok = ctx.onApproval
+            ? await ctx.onApproval(
+                check.title ?? 'Approve clicking element?',
+                `${host}"${meta.label}"\n(${check.reason})`
+              )
+            : false
+          if (!ok) {
+            return `CANCELLED: User denied clicking "${meta.label}".`
+          }
+        }
+      }
       const snap = await b.click(element_id)
       return b.formatSnapshot(snap)
     }
@@ -372,6 +409,21 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'atspi_invoke': {
       const { element_id } = ElementIdSchema.parse(rawArgs)
+      const label = ctx.atspi.getElementLabel(element_id)
+      if (label) {
+        const check = checkClickAction(label)
+        if (check.needsApproval) {
+          const ok = ctx.onApproval
+            ? await ctx.onApproval(
+                check.title ?? 'Approve desktop action?',
+                `"${label}"\n(${check.reason})`
+              )
+            : false
+          if (!ok) {
+            return `CANCELLED: User denied invoking "${label}".`
+          }
+        }
+      }
       const res = await ctx.atspi.invoke(element_id)
       return JSON.stringify(res)
     }
@@ -397,6 +449,9 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         return 'BLOCKED: Do not launch a separate browser app for web tasks. Use browser_open / browser_* tools instead.'
       }
       const resolved = APP_ALIASES[normalized] ?? command.trim()
+      if (!/^[a-zA-Z0-9._-]+$/.test(resolved)) {
+        return `BLOCKED: "${resolved}" is not a plain app executable name. Use shell_run if you need arguments.`
+      }
       const check = checkShellCommand(resolved)
       if (check.needsApproval) {
         const ok = ctx.onApproval
@@ -404,7 +459,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           : false
         if (!ok) return 'CANCELLED: User did not approve launching that command.'
       }
-      const child = spawn(resolved, [], { detached: true, stdio: 'ignore', shell: true })
+      const child = spawn(resolved, [], { detached: true, stdio: 'ignore', shell: false })
       child.unref()
       return `Launched "${resolved}".`
     }
@@ -417,7 +472,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           : false
         if (!ok) return 'CANCELLED: User denied this risky command.'
       }
-      const { stdout, stderr } = await execAsync(command, { timeout: 15000 })
+      const { stdout, stderr } = await execAsync(command, { timeout: 15000, maxBuffer: 1024 * 1024 })
       return (
         [stdout.trim(), stderr.trim() ? `stderr: ${stderr.trim()}` : '']
           .filter(Boolean)

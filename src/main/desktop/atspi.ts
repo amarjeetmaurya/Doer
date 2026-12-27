@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 
 const WorkerResponseSchema = z.object({
-  id: z.number().nullable(),
+  id: z.number().int().positive().nullable(),
   ok: z.boolean(),
   result: z.unknown().optional(),
   error: z.string().optional()
@@ -34,6 +34,7 @@ export class AtspiClient {
   private rl: Interface | null = null
   private nextId = 1
   private pending = new Map<number, PendingRequest>()
+  private lastLabels = new Map<number, string>()
   private readonly pythonPath: string
   private readonly workerScript: string
 
@@ -144,11 +145,21 @@ export class AtspiClient {
     return this.call('list_windows')
   }
 
-  getTree(appName?: string, maxElements = 150): Promise<AtspiTreeResult> {
-    return this.call('get_tree', {
+  async getTree(appName?: string, maxElements = 150): Promise<AtspiTreeResult> {
+    const tree = await this.call<AtspiTreeResult>('get_tree', {
       ...(appName ? { app_name: appName } : {}),
       max_elements: maxElements
     })
+    this.lastLabels.clear()
+    for (const line of tree.elements) {
+      const m = line.match(/^\[(\d+)\]\s+(.+)$/)
+      if (m) this.lastLabels.set(Number(m[1]), m[2].trim())
+    }
+    return tree
+  }
+
+  getElementLabel(elementId: number): string {
+    return this.lastLabels.get(elementId) ?? ''
   }
 
   invoke(elementId: number): Promise<{ invoked: boolean; element_id: number; action: string; name: string }> {

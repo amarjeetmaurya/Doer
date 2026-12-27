@@ -1,5 +1,5 @@
-import type { ChromeBridge } from '../../browser/chrome-bridge'
-import type { BrowserController } from '../../browser/playwright'
+import { z } from 'zod'
+import type { BrowserDriver } from '../../browser/snapshot'
 import { logLine } from '../../core/logger'
 import {
   cleanDiscordServerLabel,
@@ -52,7 +52,7 @@ async function checkAmbiguousServer(server: string, ctx: SkillContext): Promise<
 const DISCORD_NAV_IGNORE =
   /^(friends|message requests|nitro|shop|quests|direct messages|create dm|find or start a conversation|all|online|pending|blocked|add friend|clear all|view other requests|home|inbox|help|discover|add a server|download apps|unread|mute|deafen|user settings|active now|snooze|skip|hide|close|remove|accept|ignore)/i
 
-async function ensureDiscordDMs(browser: BrowserController | ChromeBridge): Promise<void> {
+async function ensureDiscordDMs(browser: BrowserDriver): Promise<void> {
   await ensureSiteTab(browser, 'discord.com', DISCORD_DM_URL)
   const list = await browser.listTabs()
   const active = list.tabs.find((t) => t.id === list.active)
@@ -103,6 +103,10 @@ export const discordSkills: Record<string, SkillDefinition> = {
   discord_send_dm: {
     name: 'discord_send_dm',
     description: 'Open a Discord DM by person name and send one message (asks approval). Args: { person, message }.',
+    argsSchema: z.object({
+      person: z.string().trim().min(1).max(120),
+      message: z.string().trim().min(1).max(2000)
+    }),
     run: async (args, ctx) => {
       const person = String(args.person ?? '').trim()
       const message = String(args.message ?? '').trim()
@@ -171,6 +175,11 @@ export const discordSkills: Record<string, SkillDefinition> = {
   discord_send_channel: {
     name: 'discord_send_channel',
     description: 'Send one message to a Discord server channel (asks approval). Default channel to "general" if user omits it. Args: { server, channel, message }.',
+    argsSchema: z.object({
+      server: z.string().trim().min(1).max(120),
+      channel: z.string().trim().min(1).max(120),
+      message: z.string().trim().min(1).max(2000)
+    }),
     run: async (args, ctx) => {
       const server = String(args.server ?? '').trim()
       const channel = String(args.channel ?? '').replace(/^#/, '').trim()
@@ -285,6 +294,9 @@ export const discordSkills: Record<string, SkillDefinition> = {
   discord_open_dm: {
     name: 'discord_open_dm',
     description: 'Open a Discord DM conversation by person name (does not send). Args: { person }.',
+    argsSchema: z.object({
+      person: z.string().trim().min(1).max(120)
+    }),
     run: async (args, ctx) => {
       const person = String(args.person ?? '').trim()
       if (!person) return { ok: false, message: 'discord_open_dm requires "person".' }
@@ -320,6 +332,10 @@ export const discordSkills: Record<string, SkillDefinition> = {
   discord_open_channel: {
     name: 'discord_open_channel',
     description: 'Open a Discord server channel (does not send). Args: { server, channel }.',
+    argsSchema: z.object({
+      server: z.string().trim().min(1).max(120),
+      channel: z.string().trim().min(1).max(120)
+    }),
     run: async (args, ctx) => {
       const server = String(args.server ?? '').trim()
       const channel = String(args.channel ?? '').replace(/^#/, '').trim()
@@ -396,6 +412,11 @@ export const discordSkills: Record<string, SkillDefinition> = {
   discord_read_latest: {
     name: 'discord_read_latest',
     description: 'Read latest visible Discord messages in a server channel, a DM, or the currently open chat. Args: { server?, channel?, person? }.',
+    argsSchema: z.object({
+      server: z.string().trim().max(120).optional(),
+      channel: z.string().trim().max(120).optional(),
+      person: z.string().trim().max(120).optional()
+    }),
     run: async (args, ctx) => {
       const server = String(args.server ?? '').trim()
       const channel = String(args.channel ?? '').replace(/^#/, '').trim()

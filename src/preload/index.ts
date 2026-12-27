@@ -1,28 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { LanguagePreference, SupportedLanguageCode } from '../shared/languages'
+import type { ApprovalRequest, DoerEvent, DoerStatus } from '../shared/ipc'
 
-export type DoerEvent =
-  | { type: 'status'; text: string }
-  | { type: 'step'; step: number; tool: string; summary: string }
-  | {
-      type: 'result'
-      text: string
-      steps: number
-      calls: number
-      tokens: number
-      lang?: SupportedLanguageCode
-    }
-  | { type: 'error'; text: string }
-
-export interface ApprovalRequest {
-  id: number
-  title: string
-  detail: string
-}
+export type { ApprovalRequest, DoerEvent, DoerStatus }
 
 const doer = {
-  getStatus: (): Promise<{ hasApiKey: boolean; sessionCalls: number; sessionTokens: number }> =>
+  getStatus: (): Promise<DoerStatus> =>
     ipcRenderer.invoke('doer:status'),
   run: (
     command: string,
@@ -65,8 +49,8 @@ if (process.contextIsolated) {
     console.error(error)
   }
 } else {
-  // @ts-ignore (define in dts)
+  // @ts-expect-error (define in dts)
   window.electron = electronAPI
-  // @ts-ignore (define in dts)
+  // @ts-expect-error (define in dts)
   window.api = api
 }

@@ -1,5 +1,8 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { z } from 'zod'
+import { isSafeBrowserTarget } from '../browser/snapshot'
+import { checkShellCommand } from '../core/safety'
 
 export type FastPathAction =
   | { kind: 'browser_open'; target: string; reply: string; label: string }
@@ -12,12 +15,26 @@ export type FastPathAction =
   | { kind: 'open_app'; command: string; reply: string; label: string }
   | { kind: 'atspi_list_windows'; label: string }
 
-interface CacheEntry {
-  tool: 'browser_open' | 'open_app' | 'atspi_list_windows'
-  target?: string
-  command?: string
-  reply: string
-}
+const CacheEntrySchema = z.discriminatedUnion('tool', [
+  z.object({
+    tool: z.literal('browser_open'),
+    target: z.string().trim().min(1).max(2048).refine(isSafeBrowserTarget),
+    reply: z.string().trim().min(1).max(500)
+  }),
+  z.object({
+    tool: z.literal('open_app'),
+    command: z.string().trim().min(1).max(500),
+    reply: z.string().trim().min(1).max(500)
+  }),
+  z.object({
+    tool: z.literal('atspi_list_windows'),
+    reply: z.string().trim().min(1).max(500)
+  })
+])
+
+const CacheMapSchema = z.record(z.string(), CacheEntrySchema)
+
+type CacheEntry = z.infer<typeof CacheEntrySchema>
 
 const APP_MAP: Record<string, string> = {
   'vs code': 'code',
@@ -48,7 +65,8 @@ function normalizeCommand(input: string): string {
 function loadCache(): Record<string, CacheEntry> {
   try {
     if (!existsSync(CACHE_FILE)) return {}
-    return JSON.parse(readFileSync(CACHE_FILE, 'utf-8')) as Record<string, CacheEntry>
+    const parsed = CacheMapSchema.safeParse(JSON.parse(readFileSync(CACHE_FILE, 'utf-8')))
+    return parsed.success ? parsed.data : {}
   } catch {
     return {}
   }
@@ -70,10 +88,10 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
   const cache = loadCache()
   const cached = norm ? cache[norm] : undefined
   if (cached) {
-    if (cached.tool === 'browser_open' && cached.target) {
+    if (cached.tool === 'browser_open') {
       return { kind: 'browser_open', target: cached.target, reply: cached.reply, label: 'cache' }
     }
-    if (cached.tool === 'open_app' && cached.command) {
+    if (cached.tool === 'open_app' && !checkShellCommand(cached.command).needsApproval) {
       return { kind: 'open_app', command: cached.command, reply: cached.reply, label: 'cache' }
     }
     if (cached.tool === 'atspi_list_windows') {

@@ -1,10 +1,9 @@
-import type { ChromeBridge } from '../../browser/chrome-bridge'
-import type { BrowserController } from '../../browser/playwright'
-import type { BrowserSnapshot } from '../../browser/snapshot'
+import type { z } from 'zod'
+import type { BrowserDriver, BrowserSnapshot } from '../../browser/snapshot'
 import type { ApprovalHandler } from '../tools'
 
 export interface SkillContext {
-  browser: BrowserController | ChromeBridge
+  browser: BrowserDriver
   onApproval?: ApprovalHandler
 }
 
@@ -16,6 +15,7 @@ export interface SkillResult {
 export interface SkillDefinition {
   name: string
   description: string
+  argsSchema?: z.ZodType<Record<string, unknown>>
   run: (args: Record<string, unknown>, ctx: SkillContext) => Promise<SkillResult>
 }
 
@@ -152,7 +152,7 @@ export function findChatTextboxId(items: string[]): { id: number; label: string 
 }
 
 export async function waitForMatch<T>(
-  browser: BrowserController | ChromeBridge,
+  browser: BrowserDriver,
   matcher: (items: string[], url: string) => T | null,
   timeoutMs = 8000,
   intervalMs = 600
@@ -170,7 +170,7 @@ export async function waitForMatch<T>(
 }
 
 export async function ensureSiteTab(
-  browser: BrowserController | ChromeBridge,
+  browser: BrowserDriver,
   domainMatch: string,
   fallbackUrl: string
 ): Promise<void> {

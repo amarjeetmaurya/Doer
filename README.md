@@ -101,6 +101,7 @@ pnpm dev
 
 ## Example Commands
 - *"YouTube kholo aur React hooks tutorial search karo"*
+- *"டார்க் தீம் ஆன் பண்ணு"* / *"নতুন ট্যাব খোলো"* *(Tamil, Bengali & 8 more Indian languages)*
 - *"continue scrolling"* → *"slow scroll"* → *"stop"*
 - *"go back"* / *"go forward"* / *"list tabs"*
 - *"open wikipedia.org in a new tab, type Sarvam AI and press enter"*

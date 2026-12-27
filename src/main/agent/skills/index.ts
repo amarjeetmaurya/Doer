@@ -23,6 +23,16 @@ export async function runSkill(
       message: `Unknown skill "${name}". Available: ${Object.keys(SKILLS).join(', ')}.`
     }
   }
+  if (skill.argsSchema) {
+    const parsed = skill.argsSchema.safeParse(args)
+    if (!parsed.success) {
+      const detail = parsed.error.issues
+        .map((i) => `${i.path.join('.') || 'args'}: ${i.message}`)
+        .join('; ')
+      return { ok: false, message: `Invalid arguments for ${name} — ${detail}.` }
+    }
+    return await skill.run(parsed.data, ctx)
+  }
   return await skill.run(args, ctx)
 }
 

@@ -299,7 +299,7 @@ class AtspiWorker:
             "invoked": ok,
             "element_id": int(element_id),
             "action": action_name,
-            "name": self._safe_str(node.get_name),
+            "name": _redact(self._safe_str(node.get_name)),
         }
 
     def handle_set_text(self, element_id: int, text: str) -> dict[str, Any]:
@@ -319,7 +319,7 @@ class AtspiWorker:
         return {
             "updated": ok,
             "element_id": int(element_id),
-            "name": self._safe_str(node.get_name),
+            "name": _redact(self._safe_str(node.get_name)),
         }
 
     def handle_get_focused(self) -> dict[str, Any]:

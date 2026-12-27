@@ -278,7 +278,11 @@ function App(): React.JSX.Element {
   useEffect(() => {
     if (!settingsOpen) return
     const handleClickOutside = (ev: MouseEvent): void => {
-      if (settingsRef.current && !settingsRef.current.contains(ev.target as Node)) {
+      if (
+        settingsRef.current &&
+        ev.target instanceof Node &&
+        !settingsRef.current.contains(ev.target)
+      ) {
         setSettingsOpen(false)
       }
     }
@@ -289,7 +293,11 @@ function App(): React.JSX.Element {
   useEffect(() => {
     if (!langMenuOpen) return
     const handleClickOutside = (ev: MouseEvent): void => {
-      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) {
+      if (
+        langMenuRef.current &&
+        ev.target instanceof Node &&
+        !langMenuRef.current.contains(ev.target)
+      ) {
         setLangMenuOpen(false)
       }
     }

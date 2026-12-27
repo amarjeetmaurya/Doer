@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { logLine } from '../../core/logger'
 import {
   ensureSiteTab,
@@ -10,6 +11,9 @@ export const sarvamSkills: Record<string, SkillDefinition> = {
   sarvam_open_section: {
     name: 'sarvam_open_section',
     description: 'Open a sidebar section in Sarvam dashboard (Usage, Logs, Billing, Text to Speech, Voice Cloning, API Keys). Args: { section }.',
+    argsSchema: z.object({
+      section: z.string().trim().min(1).max(80)
+    }),
     run: async (args, ctx) => {
       const section = String(args.section ?? '').trim()
       if (!section) {
@@ -44,6 +48,7 @@ export const sarvamSkills: Record<string, SkillDefinition> = {
   sarvam_get_credits: {
     name: 'sarvam_get_credits',
     description: 'Read remaining API credits from the current Sarvam dashboard page.',
+    argsSchema: z.object({}),
     run: async (_args, ctx) => {
       await ensureSiteTab(ctx.browser, 'indus.sarvam.ai', 'https://indus.sarvam.ai')
       const res = await waitForMatch(
