@@ -1,6 +1,6 @@
 # Doer
 
-**A Linux-first, Hinglish-friendly, voice-controlled desktop agent** powered by **Sarvam AI** — built for the **Sarvam Year-End Hackathon 2026** (*Stop Procrastinating* track).
+**A Linux-first, Hinglish-friendly, voice-controlled desktop agent** powered by **Sarvam AI**.
 
 Speak in **Hindi, English, or Hinglish**, and **Doer** gets everyday tasks done across your **Brave/Chrome browser** and **Linux desktop** in seconds.
 
@@ -96,5 +96,10 @@ pnpm lint       # Run ESLint
 pnpm build      # Build for production
 ```
 
+## Support
+
+If you find Doer useful, consider giving this repo a ⭐ **star** — it really helps!
+
 ## License
-Built for the Sarvam Year-End Hackathon 2026.
+
+Originally started during the Sarvam Year-End Hackathon 2026.
