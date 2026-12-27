@@ -6,7 +6,7 @@ interface VideoCandidate {
   title: string
 }
 
-function buildFindVideoExpr(queryWords: string[]): string {
+function buildFindVideoExpr(queryWords: string[], targetIndex: number, preferLive: boolean): string {
   const wordsJson = JSON.stringify(queryWords)
   return `(() => {
     if (!location.href.includes('youtube.com/results')) return { ready: false, video: null };
@@ -20,13 +20,33 @@ function buildFindVideoExpr(queryWords: string[]): string {
       if (!href.startsWith('/watch?')) continue;
       const title = (a.getAttribute('title') || a.textContent || '').replace(/\\s+/g, ' ').trim();
       if (!title) continue;
-      candidates.push({ href, title });
-      if (candidates.length >= 6) break;
+      const card = a.closest('ytd-video-renderer');
+      const channel = (card?.querySelector('#channel-name, ytd-channel-name')?.textContent || '').replace(/\\s+/g, ' ').trim();
+      const isLive = Boolean(card && card.querySelector('.badge-style-type-live-now-alternate, [aria-label*="LIVE" i]')) || /\\blive\\b/i.test(title);
+      candidates.push({ href, title, channel, isLive });
+      if (candidates.length >= 8) break;
     }
     if (candidates.length === 0) return { ready: true, video: null };
-    const preferred = words.length
-      ? candidates.find((c) => words.some((w) => c.title.toLowerCase().includes(w)))
-      : null;
+    if (${targetIndex} > 1) {
+      const idx = Math.min(${targetIndex} - 1, candidates.length - 1);
+      return { ready: true, video: candidates[idx] };
+    }
+    const matchesWords = (c) => {
+      if (!words.length) return true;
+      const hay = (c.title + ' ' + c.channel).toLowerCase();
+      return words.some((w) => hay.includes(w));
+    };
+    if (${preferLive ? 'true' : 'false'}) {
+      const liveMatch = candidates.find((c) => c.isLive && matchesWords(c));
+      if (liveMatch) return { ready: true, video: liveMatch };
+      const wordMatch = words.length ? candidates.find((c) => matchesWords(c)) : null;
+      if (wordMatch) return { ready: true, video: wordMatch };
+      if (!words.length) {
+        const anyLive = candidates.find((c) => c.isLive);
+        if (anyLive) return { ready: true, video: anyLive };
+      }
+    }
+    const preferred = words.length ? candidates.find((c) => matchesWords(c)) : null;
     return { ready: true, video: preferred || candidates[0] };
   })()`
 }
@@ -34,24 +54,33 @@ function buildFindVideoExpr(queryWords: string[]): string {
 export const youtubeSkills: Record<string, SkillDefinition> = {
   youtube_search_and_play: {
     name: 'youtube_search_and_play',
-    description: 'Search YouTube for a query and play the first matching video. Args: { query }.',
+    description: 'Search YouTube and play the matching video or livestream (1-based index, default 1). Args: { query, index? }.',
     run: async (args, ctx) => {
       const query = String(args.query ?? '').trim()
       if (!query) {
         return { ok: false, message: 'youtube_search_and_play requires "query".' }
       }
+      const rawIdx = Number(args.index ?? 1)
+      const targetIndex = Number.isFinite(rawIdx) && rawIdx >= 1 ? Math.min(Math.floor(rawIdx), 8) : 1
+      const preferLive = /\blive\b/i.test(query)
 
       const searchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
-      await ctx.browser.newTab(searchUrl)
+      const tabs = await ctx.browser.listTabs().catch(() => null)
+      const active = tabs?.tabs.find((t) => t.id === tabs.active)
+      if ((active?.url ?? '').toLowerCase().includes('youtube.com')) {
+        await ctx.browser.open(searchUrl)
+      } else {
+        await ctx.browser.newTab(searchUrl)
+      }
 
       const queryWords = query
         .toLowerCase()
         .split(/\s+/)
         .map((w) => w.replace(/[^a-z0-9]/g, ''))
-        .filter((w) => w.length >= 3)
-      const findExpr = buildFindVideoExpr(queryWords)
+        .filter((w) => w.length >= 3 && w !== 'live')
+      const findExpr = buildFindVideoExpr(queryWords, targetIndex, preferLive)
 
-      const deadline = Date.now() + 10000
+      const deadline = Date.now() + 12000
       let video: VideoCandidate | null = null
       while (Date.now() < deadline) {
         const res = await ctx.browser

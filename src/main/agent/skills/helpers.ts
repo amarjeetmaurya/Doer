@@ -103,14 +103,19 @@ export function findElementIdByText(
     if (requireRole && roleHint && !role.includes(roleHint)) continue
 
     const normLabel = normalizeLoose(role === 'treeitem' ? cleanDiscordServerLabel(label) : label)
-    let score = 0
-    let exact = false
+    let score: number
+    let exact: boolean
+    const escaped = normNeedle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const wordBoundaryHit = normNeedle.length >= 3 && new RegExp(`\\b${escaped}\\b`).test(normLabel)
     if (low === lowNeedle || normLabel === normNeedle) {
       score = 100
       exact = true
-    } else if (low.includes(lowNeedle) || normLabel.includes(normNeedle)) {
+    } else if (wordBoundaryHit) {
       score = 75
       exact = true
+    } else if (normNeedle.length >= 4 && (low.includes(lowNeedle) || normLabel.includes(normNeedle))) {
+      score = 60
+      exact = false
     } else {
       const sim = bigramSimilarity(normNeedle, normLabel)
       if (sim >= 0.45) {

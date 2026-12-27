@@ -1,6 +1,11 @@
 import { config as loadEnv } from 'dotenv'
 import { resolve } from 'node:path'
 import { logLine } from '../core/logger'
+import {
+  normalizeLanguageCode,
+  type LanguagePreference,
+  type SupportedLanguageCode
+} from '../../shared/languages'
 
 loadEnv({ path: resolve(process.cwd(), '.env') })
 
@@ -147,8 +152,9 @@ export class SarvamClient {
   async transcribeAudio(
     audioBytes: Uint8Array,
     mimeType = 'audio/webm',
+    languageCode: LanguagePreference = 'auto',
     signal?: AbortSignal
-  ): Promise<string> {
+  ): Promise<{ transcript: string; languageCode: SupportedLanguageCode | null }> {
     if (!this.hasApiKey()) {
       throw new Error('SARVAM_API_KEY is missing or still set to the placeholder in .env.')
     }
@@ -160,9 +166,33 @@ export class SarvamClient {
     form.append('file', blob, `command.${ext}`)
     form.append('model', process.env.SARVAM_STT_MODEL ?? 'saaras:v4')
     form.append('mode', process.env.SARVAM_STT_MODE ?? 'codemix')
+    if (languageCode && languageCode !== 'auto') {
+      form.append('language_code', languageCode)
+    }
     form.append(
       'keyterms',
-      JSON.stringify(['Doer', 'YouTube', 'Discord', 'Sarvam', 'GitHub', 'VS Code', 'Ghostty', 'scroll', 'fast scroll', 'slow scroll'])
+      JSON.stringify([
+        'Doer',
+        'YouTube',
+        'Discord',
+        'Sarvam',
+        'Sarvam AI',
+        'general-chat',
+        'general chat',
+        'lofi',
+        'lofi hip hop',
+        'Hi',
+        'Hello',
+        'DM',
+        'We write code',
+        'Chai aur Code',
+        'GitHub',
+        'VS Code',
+        'Ghostty',
+        'scroll',
+        'fast scroll',
+        'slow scroll'
+      ])
     )
 
     const res = await fetch('https://api.sarvam.ai/speech-to-text', {
@@ -179,22 +209,35 @@ export class SarvamClient {
       throw new Error(`Saaras STT ${res.status}: ${errText.slice(0, 300)}`)
     }
 
-    const data = (await res.json()) as { transcript?: string }
+    const data = (await res.json()) as { transcript?: string; language_code?: string }
     const transcript = String(data.transcript ?? '').trim()
-    logLine('stt', `mime=${cleanMime} bytes=${audioBytes.byteLength} transcript="${transcript}"`)
-    return transcript
+    const detected = normalizeLanguageCode(data.language_code)
+    logLine(
+      'stt',
+      `mime=${cleanMime} bytes=${audioBytes.byteLength} reqLang=${languageCode} detected=${detected ?? 'none'} transcript="${transcript}"`
+    )
+    return { transcript, languageCode: detected }
   }
 
   /**
    * Bulbul v4 Flash Text-to-Speech (REST, returns base64-encoded audio).
    */
-  async synthesizeSpeech(text: string, signal?: AbortSignal): Promise<string> {
+  async synthesizeSpeech(
+    text: string,
+    languageCode?: SupportedLanguageCode | null,
+    signal?: AbortSignal
+  ): Promise<string> {
     if (!this.hasApiKey()) {
       throw new Error('SARVAM_API_KEY is missing or still set to the placeholder in .env.')
     }
 
     const clean = text.replace(/[*_`#]/g, '').trim().slice(0, 220)
     if (!clean) return ''
+
+    const targetLang =
+      normalizeLanguageCode(languageCode) ??
+      normalizeLanguageCode(process.env.SARVAM_TTS_LANG) ??
+      'hi-IN'
 
     const res = await fetch('https://api.sarvam.ai/text-to-speech', {
       method: 'POST',
@@ -204,7 +247,7 @@ export class SarvamClient {
       },
       body: JSON.stringify({
         text: clean,
-        target_language_code: process.env.SARVAM_TTS_LANG ?? 'hi-IN',
+        target_language_code: targetLang,
         model: process.env.SARVAM_TTS_MODEL ?? 'bulbul:v4-flash',
         speaker: process.env.SARVAM_TTS_SPEAKER ?? 'shubh_enhi_ads',
         speech_sample_rate: 22050,
@@ -222,7 +265,7 @@ export class SarvamClient {
 
     const data = (await res.json()) as { audios?: string[] }
     const b64 = data.audios?.[0] ?? ''
-    logLine('tts', `len=${b64.length} prefix="${b64.slice(0, 12)}"`)
+    logLine('tts', `lang=${targetLang} len=${b64.length} prefix="${b64.slice(0, 12)}"`)
     return b64
   }
 }

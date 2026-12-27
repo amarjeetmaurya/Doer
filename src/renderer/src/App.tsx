@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  LANGUAGE_OPTIONS,
+  detectScriptLanguage,
+  getLanguageOption,
+  isLanguagePreference,
+  type LanguagePreference,
+  type SupportedLanguageCode
+} from '../../shared/languages'
 
 interface LogEntry {
   id: number
@@ -16,6 +24,7 @@ interface ApprovalState {
 type ThemeMode = 'system' | 'light' | 'dark'
 
 const THEME_STORAGE_KEY = 'doer:theme'
+const LANGUAGE_STORAGE_KEY = 'doer:language'
 
 function readStoredTheme(): ThemeMode {
   try {
@@ -27,10 +36,20 @@ function readStoredTheme(): ThemeMode {
   return 'system'
 }
 
+function readStoredLanguage(): LanguagePreference {
+  try {
+    const saved = window.localStorage.getItem(LANGUAGE_STORAGE_KEY)
+    if (isLanguagePreference(saved)) return saved
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'auto'
+}
+
 const QUICK_EXAMPLES = [
   'Open pricing and compare plans',
   'Check disk space',
-  'YouTube kholo aur search karo'
+  'YouTube kholo aur lofi search karo'
 ]
 
 function DoerWordmark(): React.JSX.Element {
@@ -98,6 +117,25 @@ function ShieldAlertIcon(): React.JSX.Element {
   )
 }
 
+function GlobeIcon(): React.JSX.Element {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M3 12h18" />
+      <path d="M12 3a14 14 0 0 1 0 18" />
+      <path d="M12 3a14 14 0 0 0 0 18" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon(): React.JSX.Element {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  )
+}
+
 function SettingsIcon(): React.JSX.Element {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -119,28 +157,31 @@ function App(): React.JSX.Element {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [approval, setApproval] = useState<ApprovalState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [langMenuOpen, setLangMenuOpen] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
+  const [language, setLanguage] = useState<LanguagePreference>(readStoredLanguage)
 
   const logEndRef = useRef<HTMLDivElement | null>(null)
   const settingsRef = useRef<HTMLDivElement | null>(null)
+  const langMenuRef = useRef<HTMLDivElement | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const voiceEnabledRef = useRef(true)
-
-  voiceEnabledRef.current = voiceEnabled
+  const languageRef = useRef<LanguagePreference>(language)
+  const activeLangRef = useRef<SupportedLanguageCode>(language === 'auto' ? 'hi-IN' : language)
 
   const pushLog = (entry: Omit<LogEntry, 'id'>): void => {
     setLogs((prev) => [...prev.slice(-40), { ...entry, id: Date.now() + Math.random() }])
   }
 
-  const stopAudio = (): void => {
+  const stopAudio = useCallback((): void => {
     if (audioRef.current) {
       audioRef.current.pause()
       audioRef.current.src = ''
       audioRef.current = null
     }
-  }
+  }, [])
 
   const detectAudioMime = (b64: string): string => {
     if (b64.startsWith('UklGR')) return 'audio/wav'   // "RIFF"
@@ -150,36 +191,45 @@ function App(): React.JSX.Element {
     return 'audio/mpeg'
   }
 
-  const speakText = async (text: string): Promise<void> => {
-    if (!voiceEnabledRef.current || !text.trim()) return
-    stopAudio()
-    try {
-      const { audioBase64 } = await window.api.doer.speak(text)
-      if (!audioBase64 || !voiceEnabledRef.current) return
-      const mime = detectAudioMime(audioBase64)
-      const audio = new Audio(`data:${mime};base64,${audioBase64}`)
-      audioRef.current = audio
-      audio.onended = () => {
-        if (audioRef.current === audio) audioRef.current = null
+  const speakText = useCallback(
+    async (text: string, langOverride?: SupportedLanguageCode): Promise<void> => {
+      if (!voiceEnabledRef.current || !text.trim()) return
+      stopAudio()
+      try {
+        const { audioBase64 } = await window.api.doer.speak(
+          text,
+          langOverride ?? activeLangRef.current
+        )
+        if (!audioBase64 || !voiceEnabledRef.current) return
+        const mime = detectAudioMime(audioBase64)
+        const audio = new Audio(`data:${mime};base64,${audioBase64}`)
+        audioRef.current = audio
+        audio.onended = () => {
+          if (audioRef.current === audio) audioRef.current = null
+        }
+        await audio.play()
+      } catch (err) {
+        pushLog({
+          kind: 'error',
+          text: `Bulbul TTS: ${err instanceof Error ? err.message : String(err)}`
+        })
       }
-      await audio.play()
-    } catch (err) {
-      pushLog({
-        kind: 'error',
-        text: `Bulbul TTS: ${err instanceof Error ? err.message : String(err)}`
-      })
-    }
-  }
+    },
+    [stopAudio]
+  )
 
-  const runCommand = async (rawCmd: string): Promise<void> => {
+  const runCommand = async (rawCmd: string, detectedLang?: SupportedLanguageCode | null): Promise<void> => {
     const cmd = rawCmd.trim()
     if (!cmd || running) return
+    const pref = languageRef.current
+    activeLangRef.current =
+      pref !== 'auto' ? pref : (detectedLang ?? detectScriptLanguage(cmd) ?? 'hi-IN')
     stopAudio()
     setInput('')
     setRunning(true)
     pushLog({ kind: 'user', text: cmd })
     try {
-      const res = await window.api.doer.run(cmd)
+      const res = await window.api.doer.run(cmd, pref)
       if (res.sessionCalls !== undefined) setCalls(res.sessionCalls)
       if (res.sessionTokens !== undefined) setTokens(res.sessionTokens)
     } finally {
@@ -212,6 +262,20 @@ function App(): React.JSX.Element {
   }, [theme])
 
   useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled
+  }, [voiceEnabled])
+
+  useEffect(() => {
+    languageRef.current = language
+    try {
+      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
+    } catch {
+      // Ignore storage access errors
+    }
+    if (language !== 'auto') activeLangRef.current = language
+  }, [language])
+
+  useEffect(() => {
     if (!settingsOpen) return
     const handleClickOutside = (ev: MouseEvent): void => {
       if (settingsRef.current && !settingsRef.current.contains(ev.target as Node)) {
@@ -221,6 +285,24 @@ function App(): React.JSX.Element {
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [settingsOpen])
+
+  useEffect(() => {
+    if (!langMenuOpen) return
+    const handleClickOutside = (ev: MouseEvent): void => {
+      if (langMenuRef.current && !langMenuRef.current.contains(ev.target as Node)) {
+        setLangMenuOpen(false)
+      }
+    }
+    const handleKey = (ev: KeyboardEvent): void => {
+      if (ev.key === 'Escape') setLangMenuOpen(false)
+    }
+    document.addEventListener('mousedown', handleClickOutside)
+    document.addEventListener('keydown', handleKey)
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside)
+      document.removeEventListener('keydown', handleKey)
+    }
+  }, [langMenuOpen])
 
   useEffect(() => {
     window.api.doer.getStatus().then((s) => {
@@ -240,7 +322,7 @@ function App(): React.JSX.Element {
           text: event.text,
           meta: `${event.steps} step(s) · ${event.calls} call(s)`
         })
-        void speakText(event.text)
+        void speakText(event.text, event.lang)
       } else if (event.type === 'error') {
         pushLog({ kind: 'error', text: event.text })
       }
@@ -256,7 +338,7 @@ function App(): React.JSX.Element {
       offApproval()
       stopAudio()
     }
-  }, [])
+  }, [speakText, stopAudio])
 
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
@@ -293,12 +375,16 @@ function App(): React.JSX.Element {
         pushLog({ kind: 'status', text: 'Transcribing with Saaras v4...' })
         try {
           const bytes = new Uint8Array(await blob.arrayBuffer())
-          const { transcript } = await window.api.doer.transcribe(bytes, mimeType)
+          const { transcript, languageCode } = await window.api.doer.transcribe(
+            bytes,
+            mimeType,
+            languageRef.current
+          )
           if (!transcript) {
             pushLog({ kind: 'status', text: 'Could not hear a command. Try again.' })
             return
           }
-          await runCommand(transcript)
+          await runCommand(transcript, languageCode)
         } catch (err) {
           pushLog({
             kind: 'error',
@@ -345,6 +431,51 @@ function App(): React.JSX.Element {
         </div>
 
         <div className="doer-header-actions">
+          <div className="doer-lang-wrap" ref={langMenuRef}>
+            <button
+              type="button"
+              className={`doer-lang-trigger ${langMenuOpen ? 'doer-lang-trigger--open' : ''}`}
+              onClick={() => {
+                setSettingsOpen(false)
+                setLangMenuOpen((open) => !open)
+              }}
+              title="Voice & reply language"
+              aria-label="Select language"
+              aria-haspopup="listbox"
+              aria-expanded={langMenuOpen}
+            >
+              <GlobeIcon />
+              <span>{getLanguageOption(language).shortLabel}</span>
+              <ChevronDownIcon />
+            </button>
+
+            {langMenuOpen && (
+              <div className="doer-lang-menu" role="listbox" aria-label="Language">
+                {LANGUAGE_OPTIONS.map((opt) => {
+                  const active = opt.code === language
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      className={`doer-lang-opt ${active ? 'doer-lang-opt--active' : ''}`}
+                      onClick={() => {
+                        setLanguage(opt.code)
+                        setLangMenuOpen(false)
+                      }}
+                    >
+                      <span className="doer-lang-opt-native">{opt.nativeLabel}</span>
+                      <span className="doer-lang-opt-sub">
+                        {opt.code === 'auto' ? 'Detect' : opt.label}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
           <span
             className={`doer-stat-badge ${hasKey === false ? 'doer-stat-badge--err' : ''}`}
             title={hasKey ? `${calls} API calls · ${tokens} tokens used this session` : undefined}
@@ -374,7 +505,10 @@ function App(): React.JSX.Element {
             <button
               type="button"
               className={`doer-icon-btn ${settingsOpen ? 'doer-icon-btn--open' : ''}`}
-              onClick={() => setSettingsOpen((open) => !open)}
+              onClick={() => {
+                setLangMenuOpen(false)
+                setSettingsOpen((open) => !open)
+              }}
               title="Settings"
               aria-label="Open settings"
               aria-expanded={settingsOpen}

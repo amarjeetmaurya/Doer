@@ -3,6 +3,11 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { DoerAgent, type AgentEvent } from './agent/agent'
+import {
+  isLanguagePreference,
+  normalizeLanguageCode,
+  type LanguagePreference
+} from '../shared/languages'
 
 const agent = new DoerAgent()
 let mainWindow: BrowserWindow | null = null
@@ -74,10 +79,11 @@ app.whenReady().then(() => {
     sessionTokens: agent.sarvam.sessionTokens
   }))
 
-  ipcMain.handle('doer:run', async (_event, command: string) => {
+  ipcMain.handle('doer:run', async (_event, command: string, languagePref?: string) => {
     const trimmed = String(command ?? '').trim()
     if (!trimmed) return { ok: false, text: 'Please enter a command.' }
-    const text = await agent.run(trimmed, sendEvent, requestApproval)
+    const lang: LanguagePreference = isLanguagePreference(languagePref) ? languagePref : 'auto'
+    const text = await agent.run(trimmed, sendEvent, requestApproval, lang)
     return {
       ok: true,
       text,
@@ -95,13 +101,17 @@ app.whenReady().then(() => {
     return { stopped: true }
   })
 
-  ipcMain.handle('doer:stt', async (_event, audioBytes: Uint8Array, mimeType: string) => {
-    const transcript = await agent.sarvam.transcribeAudio(audioBytes, mimeType)
-    return { transcript }
-  })
+  ipcMain.handle(
+    'doer:stt',
+    async (_event, audioBytes: Uint8Array, mimeType: string, languagePref?: string) => {
+      const lang: LanguagePreference = isLanguagePreference(languagePref) ? languagePref : 'auto'
+      return await agent.sarvam.transcribeAudio(audioBytes, mimeType, lang)
+    }
+  )
 
-  ipcMain.handle('doer:tts', async (_event, text: string) => {
-    const audioBase64 = await agent.sarvam.synthesizeSpeech(text)
+  ipcMain.handle('doer:tts', async (_event, text: string, languageCode?: string) => {
+    const lang = normalizeLanguageCode(languageCode)
+    const audioBase64 = await agent.sarvam.synthesizeSpeech(text, lang)
     return { audioBase64 }
   })
 

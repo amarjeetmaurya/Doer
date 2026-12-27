@@ -8,6 +8,7 @@ export type FastPathAction =
   | { kind: 'browser_autoscroll'; mode: 'start' | 'slower' | 'faster' | 'stop'; speed?: number; direction?: 'down' | 'up'; reply: string; label: string }
   | { kind: 'browser_history'; action: 'back' | 'forward' | 'reload'; reply: string; label: string }
   | { kind: 'browser_list_tabs'; label: string }
+  | { kind: 'youtube_skip_ad'; allowBackgroundTab: boolean; label: string }
   | { kind: 'open_app'; command: string; reply: string; label: string }
   | { kind: 'atspi_list_windows'; label: string }
 
@@ -39,7 +40,7 @@ const CACHE_FILE = resolve(process.cwd(), '.doer-cache.json')
 function normalizeCommand(input: string): string {
   return input
     .toLowerCase()
-    .replace(/[^\w\s]/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }
@@ -67,7 +68,7 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
 
   // 1. Exact cache lookup (previous safe 1-step commands).
   const cache = loadCache()
-  const cached = cache[norm]
+  const cached = norm ? cache[norm] : undefined
   if (cached) {
     if (cached.tool === 'browser_open' && cached.target) {
       return { kind: 'browser_open', target: cached.target, reply: cached.reply, label: 'cache' }
@@ -148,10 +149,24 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
   if (/^(?:list|show)\s+(?:my\s+)?(?:open\s+)?(?:browser\s+)?tabs$/.test(norm)) {
     return { kind: 'browser_list_tabs', label: 'fastpath:tabs' }
   }
+  if (
+    /^(?:can\s+you\s+|please\s+)?(?:skip(?:\s+(?:the|this))?\s+youtube\s+ad+s?|skip(?:\s+(?:the|this))?\s+ad+s?\s+on\s+youtube|youtube(?:\s+ka|\s+ke)?\s+ad+s?\s+(?:skip(?:\s+karo|\s+kar\s+do)?|hata(?:o|\s+do)))$/.test(
+      norm
+    )
+  ) {
+    return { kind: 'youtube_skip_ad', allowBackgroundTab: true, label: 'fastpath:youtube-skip-ad' }
+  }
+  if (
+    /^(?:can\s+you\s+|please\s+)?(?:skip(?:\s+(?:the|this))?\s+ad+s?|ad+s?\s+skip(?:\s+karo|\s+kar\s+do)?|ad+s?\s+hata(?:o|\s+do))$/.test(
+      norm
+    )
+  ) {
+    return { kind: 'youtube_skip_ad', allowBackgroundTab: false, label: 'fastpath:skip-ad' }
+  }
 
   // 4b. Hybrid 0-token text-match click (falls back to Sarvam 105B if ambiguous or not found).
   if (
-    !/\b(first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad)\b/i.test(cmd) &&
+    !/\b(first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad|live|right now|rn)\b/i.test(cmd) &&
     !/^play\b.*\b(?:on|in|pe|par)\b/i.test(cmd)
   ) {
     const clickMatch =

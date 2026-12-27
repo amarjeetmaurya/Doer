@@ -125,7 +125,14 @@ export class ChromeBridge {
   async open(target: string): Promise<BrowserSnapshot> {
     const url = normalizeUrl(target)
     await this.call('open', { url })
-    return this.snapshot()
+    let snap = await this.snapshot()
+    // SPAs (e.g. YouTube) can briefly return an empty skeleton right after navigation.
+    const deadline = Date.now() + 2500
+    while (!snap.title.trim() && snap.items.length <= 4 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500))
+      snap = await this.snapshot()
+    }
+    return snap
   }
 
   async newTab(target: string): Promise<BrowserSnapshot> {
@@ -156,13 +163,20 @@ export class ChromeBridge {
     return String(text ?? '').slice(0, READ_LIMIT)
   }
 
-  async evalInPage<T = unknown>(expression: string): Promise<T> {
-    return await this.call<T>('eval', { expression })
+  async evalInPage<T = unknown>(expression: string, tabId?: number): Promise<T> {
+    return await this.call<T>('eval', tabId !== undefined ? { expression, tabId } : { expression })
   }
 
   async click(elementId: number): Promise<BrowserSnapshot> {
     await this.call('click', { elementId })
-    return this.snapshot()
+    let snap = await this.snapshot()
+    // If clicking started a redirect/SPA load (e.g. OAuth callback or dashboard hydration), wait briefly.
+    const deadline = Date.now() + 3000
+    while (snap.items.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500))
+      snap = await this.snapshot()
+    }
+    return snap
   }
 
   async type(elementId: number, text: string, pressEnter = false): Promise<BrowserSnapshot> {

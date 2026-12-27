@@ -1,16 +1,37 @@
 # Doer
 
-**A Linux-first, Hinglish-friendly, voice-controlled desktop agent** powered by **Sarvam AI**.
+**A Linux-first, multilingual, voice-controlled desktop agent** powered by **Sarvam AI**.
 
-Speak in **Hindi, English, or Hinglish**, and **Doer** gets everyday tasks done across your **Brave/Chrome browser** and **Linux desktop** in seconds.
+Speak or type in **English, Hinglish, or 10 Indian languages** (with **Auto-detect** or manual selection right from the header), and **Doer** gets everyday tasks done across your **Brave/Chrome browser** and **Linux desktop** in seconds.
 
 ---
 
 ## Powered by Sarvam AI
 
-- **Saaras v4** — Hindi, English, and Hinglish speech-to-text (`codemix` mode)
-- **Sarvam 105B** — reasoning and task execution across browser and desktop apps
-- **Bulbul v4 Flash** — natural, concise spoken replies
+- **Saaras v4** — speech-to-text across English, Hinglish, and 10 Indian languages (auto-detect or manual `language_code`)
+- **Sarvam 105B** — reasoning and task execution across browser and desktop apps, replying in your active/detected language while keeping tool arguments clean
+- **Bulbul v4 Flash** — natural, concise spoken replies matching your selected or detected language
+
+---
+
+## Supported Languages
+
+Pick any language from the borderless **Globe** dropdown in the header — or leave it on **Auto-detect** (spoken commands use Saaras detection, and typed Indic-script commands automatically match the script's language for Bulbul TTS). Your choice is saved locally.
+
+| Language | Native | Code |
+| :--- | :--- | :--- |
+| Auto-detect | Auto | `auto` |
+| English | English | `en-IN` |
+| Hindi | हिन्दी | `hi-IN` |
+| Bengali | বাংলা | `bn-IN` |
+| Gujarati | ગુજરાતી | `gu-IN` |
+| Kannada | ಕನ್ನಡ | `kn-IN` |
+| Malayalam | മലയാളം | `ml-IN` |
+| Marathi | मराठी | `mr-IN` |
+| Odia | ଓଡ଼ିଆ | `od-IN` *(normalizes `or-IN`)* |
+| Punjabi | ਪੰਜਾਬੀ | `pa-IN` |
+| Tamil | தமிழ் | `ta-IN` |
+| Telugu | తెలుగు | `te-IN` |
 
 ---
 
@@ -36,7 +57,7 @@ flowchart LR
 
 ## What Doer Can Do
 
-- **Voice & text commands** in Hindi, English, or Hinglish
+- **Voice & text commands** in English, Hinglish, and 10 Indian languages (with Auto-detect + header language dropdown)
 - **Real browser control** right inside your logged-in Brave or Chrome tabs (open sites, switch tabs, search, click, type, go back/forward, smooth auto-scroll)
 - **Desktop app launching & control** on Linux (KDE Plasma / Wayland)
 - **Built-in safety** — asks for confirmation before risky commands or sensitive actions, refuses password fields, and supports instant **Stop**

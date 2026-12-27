@@ -279,11 +279,25 @@ export interface ToolContext {
   setLastUrl: (url: string) => void
 }
 
+function checkFakeYoutubeUrl(target: string): string | null {
+  try {
+    const u = new URL(target.startsWith('http') ? target : `https://${target}`)
+    if (!/(^|\.)youtube\.com$/i.test(u.hostname) || u.pathname !== '/watch') return null
+    const v = u.searchParams.get('v') ?? ''
+    if (/^[A-Za-z0-9_-]{11}$/.test(v)) return null
+    return `ERROR: Invalid YouTube video ID "${v}" in "${target}". Never guess YouTube /watch?v=... URLs — call run_skill("youtube_search_and_play", { query: "${v || '...'}" }) instead.`
+  } catch {
+    return null
+  }
+}
+
 export async function executeTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<string> {
   const b = ctx.activeBrowser
   switch (name) {
     case 'browser_open': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
+      const fakeErr = checkFakeYoutubeUrl(target)
+      if (fakeErr) return fakeErr
       const snap = await b.open(target)
       const prev = ctx.getLastUrl()
       if (prev && prev === snap.url) {
@@ -294,6 +308,8 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'browser_new_tab': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
+      const fakeErr = checkFakeYoutubeUrl(target)
+      if (fakeErr) return fakeErr
       const snap = await b.newTab(target)
       ctx.setLastUrl(snap.url)
       return `OPENED IN NEW TAB: ${snap.url}\n(If this URL satisfies the user request, call finish immediately.)\n${b.formatSnapshot(snap)}`

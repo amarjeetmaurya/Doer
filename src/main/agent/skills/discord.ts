@@ -31,6 +31,24 @@ async function confirmFuzzyMatch(
 
 const DISCORD_DM_URL = 'https://discord.com/channels/@me'
 
+const AMBIGUOUS_SERVER_RE =
+  /^(?:the\s+)?(?:server|discord|general|general[\s-]chat|channel|chat|us|this|that|it|there|here|same|my\s+server|a\s+server)$/i
+
+async function checkAmbiguousServer(server: string, ctx: SkillContext): Promise<string | null> {
+  const cleaned = server.trim()
+  if (cleaned.length >= 3 && !AMBIGUOUS_SERVER_RE.test(cleaned)) return null
+  let visible = ''
+  try {
+    const snap = await ctx.browser.snapshot()
+    const servers = listDiscordTreeLabels(snap.items)
+    if (servers.length) visible = ` Available servers: ${servers.slice(0, 8).join(', ')}.`
+  } catch {
+    // Non-fatal: still stop and ask.
+  }
+  logLine('skill', `AMBIGUOUS_SERVER requested="${cleaned}"`)
+  return `Ambiguous server — please tell me which Discord server you meant.${visible}`
+}
+
 const DISCORD_NAV_IGNORE =
   /^(friends|message requests|nitro|shop|quests|direct messages|create dm|find or start a conversation|all|online|pending|blocked|add friend|clear all|view other requests|home|inbox|help|discover|add a server|download apps|unread|mute|deafen|user settings|active now|snooze|skip|hide|close|remove|accept|ignore)/i
 
@@ -160,6 +178,8 @@ export const discordSkills: Record<string, SkillDefinition> = {
       if (!server || !channel || !message) {
         return { ok: false, message: 'discord_send_channel requires "server", "channel", and "message".' }
       }
+      const ambiguous = await checkAmbiguousServer(server, ctx)
+      if (ambiguous) return { ok: false, message: ambiguous }
 
       await ensureSiteTab(ctx.browser, 'discord.com', 'https://discord.com/channels/@me')
 
@@ -188,7 +208,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
         logLine('skill', `discord_send_channel SERVER_NOT_FOUND server="${server}" visible=[${servers.join(', ')}]`)
         return {
           ok: false,
-          message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. If one sounds like "${server}", call discord_send_channel once with that exact name.`
+          message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. Only retry if one clearly matches a spelling mistake for "${server}"; otherwise ask the user.`
         }
       }
       if (serverStep.match.kind === 'login') {
@@ -306,6 +326,8 @@ export const discordSkills: Record<string, SkillDefinition> = {
       if (!server || !channel) {
         return { ok: false, message: 'discord_open_channel requires "server" and "channel".' }
       }
+      const ambiguous = await checkAmbiguousServer(server, ctx)
+      if (ambiguous) return { ok: false, message: ambiguous }
 
       await ensureSiteTab(ctx.browser, 'discord.com', 'https://discord.com/channels/@me')
       const serverStep = await waitForMatch(
@@ -327,7 +349,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
         logLine('skill', `discord_open_channel SERVER_NOT_FOUND server="${server}" visible=[${servers.join(', ')}]`)
         return {
           ok: false,
-          message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. If one sounds like "${server}", call discord_open_channel once with that exact name.`
+          message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. Only retry if one clearly matches a spelling mistake for "${server}"; otherwise ask the user.`
         }
       }
       if (serverStep.match.kind === 'login') return { ok: false, message: 'Discord is not logged in.' }
@@ -382,6 +404,8 @@ export const discordSkills: Record<string, SkillDefinition> = {
       // 1. Server channel requested: open that server/channel and read its messages (never jump to DMs!).
       if (server || channel) {
         if (server) {
+          const ambiguous = await checkAmbiguousServer(server, ctx)
+          if (ambiguous) return { ok: false, message: ambiguous }
           await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
           const serverStep = await waitForMatch(
             ctx.browser,

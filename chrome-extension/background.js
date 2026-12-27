@@ -186,8 +186,8 @@ async function handle(msg) {
     }
 
     case 'eval': {
-      const t = await activeTab();
-      return await evalInTab(t.id, msg.expression);
+      const tabId = msg.tabId !== undefined ? Number(msg.tabId) : (await activeTab()).id;
+      return await evalInTab(tabId, msg.expression);
     }
 
     case 'click': {

@@ -6,7 +6,12 @@ import { logLine } from '../core/logger'
 import { checkIrreversibleAction, checkShellCommand } from '../core/safety'
 import { AtspiClient } from '../desktop/atspi'
 import { matchFastPath, rememberFastPath } from './fastpath'
-import { SYSTEM_PROMPT } from './prompt'
+import { buildSystemPrompt } from './prompt'
+import {
+  detectScriptLanguage,
+  type LanguagePreference,
+  type SupportedLanguageCode
+} from '../../shared/languages'
 import {
   APP_ALIASES,
   BLOCKED_BROWSER_APPS,
@@ -26,7 +31,14 @@ const MAX_OUTPUT_CHARS = 2500
 export type AgentEvent =
   | { type: 'status'; text: string }
   | { type: 'step'; step: number; tool: string; summary: string }
-  | { type: 'result'; text: string; steps: number; calls: number; tokens: number }
+  | {
+      type: 'result'
+      text: string
+      steps: number
+      calls: number
+      tokens: number
+      lang?: SupportedLanguageCode
+    }
   | { type: 'error'; text: string }
 
 export type { ApprovalHandler }
@@ -81,7 +93,7 @@ function findBestClickMatch(
     const low = label.toLowerCase()
     if (!low) continue
 
-    let score = 0
+    let score: number
     if (low === query) score = 100
     else if (low.startsWith(query)) score = 85
     else if (low.includes(query)) score = 70
@@ -145,14 +157,17 @@ export class DoerAgent {
   async run(
     instruction: string,
     onEvent?: (event: AgentEvent) => void,
-    onApproval?: ApprovalHandler
+    onApproval?: ApprovalHandler,
+    languagePref: LanguagePreference = 'auto'
   ): Promise<string> {
     this.stop(false)
     const ac = new AbortController()
     this.abortController = ac
     const startCalls = this.sarvam.sessionCalls
     const startTokens = this.sarvam.sessionTokens
-    logLine('run', `CMD="${instruction}" bridge=${this.bridge.isConnected()}`)
+    const resolvedLang: LanguagePreference =
+      languagePref !== 'auto' ? languagePref : (detectScriptLanguage(instruction) ?? 'auto')
+    logLine('run', `CMD="${instruction}" lang=${resolvedLang} bridge=${this.bridge.isConnected()}`)
 
     let lastOpenedUrl = ''
     const clickCounts = new Map<string, number>()
@@ -200,7 +215,7 @@ export class DoerAgent {
               text: `↳ browser_click [${match.id}]: "${match.label.slice(0, 60)}"`
             })
             const reply = `"${match.label.slice(0, 60)}" open kar diya.`
-            onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0 })
+            onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
             return reply
           }
         }
@@ -209,13 +224,13 @@ export class DoerAgent {
           const snap = await b.open(fast.target)
           const via = this.bridge.isConnected() ? 'bridge' : 'playwright'
           onEvent?.({ type: 'status', text: `↳ browser_open (${via}): OPENED ${snap.url}` })
-          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_scroll') {
           await this.activeBrowser.scroll(fast.direction)
           onEvent?.({ type: 'status', text: `↳ browser_scroll: ${fast.direction}` })
-          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_autoscroll') {
@@ -231,13 +246,13 @@ export class DoerAgent {
                 ? '↳ autoScroll: stopped'
                 : `↳ autoScroll: running (speed=${res?.speed ?? fast.speed ?? 2.5} px/frame)`
           })
-          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_history') {
           const snap = await this.activeBrowser.history(fast.action)
           onEvent?.({ type: 'status', text: `↳ browser_history (${fast.action}): ${snap.url}` })
-          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_list_tabs') {
@@ -245,14 +260,80 @@ export class DoerAgent {
           const names = res.tabs.map((t) => `${t.id === res.active ? '* ' : ''}[${t.id}] ${t.title || t.url || '(untitled)'}`)
           const reply = names.length ? `Open tabs: ${names.join(' | ')}` : 'Koi open tab nahi mila.'
           onEvent?.({ type: 'status', text: `↳ browser_list_tabs: ${names.length} tab(s)` })
-          onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return reply
+        }
+        if (fast.kind === 'youtube_skip_ad') {
+          const skipJs = `(() => {
+            if (!/(^|\\.)youtube\\.com$/i.test(location.hostname)) return { status: 'not_youtube' };
+            const strict = Array.from(document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern'));
+            const scoped = Array.from(document.querySelectorAll('.ad-showing button[aria-label*="Skip" i], .video-ads button[aria-label*="Skip" i], .ytp-ad-player-overlay button[aria-label*="Skip" i]'));
+            const btn = [...strict, ...scoped].find((el) => {
+              const r = el.getBoundingClientRect();
+              const cs = getComputedStyle(el);
+              return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !el.disabled;
+            });
+            if (btn) {
+              btn.click();
+              return { status: 'skipped' };
+            }
+            const adActive = Boolean(document.querySelector('.ad-showing, .ytp-ad-player-overlay, .ytp-ad-text'));
+            return { status: adActive ? 'waiting' : 'none' };
+          })()`
+
+          let res: { status: 'skipped' | 'waiting' | 'none' | 'not_youtube' } | null = null
+          let targetLabel = ''
+          if (fast.allowBackgroundTab && this.bridge.isConnected()) {
+            const list = await this.bridge.listTabs()
+            const active = list.tabs.find((t) => t.id === list.active)
+            const isYt = (u?: string): boolean => /(^|\.|\/\/)youtube\.com/i.test(u ?? '')
+            const isYtWatch = (u?: string): boolean => /youtube\.com\/watch/i.test(u ?? '')
+            const targetTab =
+              (active && isYtWatch(active.url) ? active : null) ??
+              list.tabs.find((t) => isYtWatch(t.url)) ??
+              (active && isYt(active.url) ? active : null) ??
+              list.tabs.find((t) => isYt(t.url))
+            if (!targetTab) {
+              const reply = 'Koi open YouTube tab nahi mila.'
+              onEvent?.({ type: 'status', text: '↳ youtube_skip_ad: no YouTube tab open' })
+              onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
+              return reply
+            }
+            targetLabel = targetTab.id === list.active ? '' : ' (background tab)'
+            res = await this.bridge.evalInPage(skipJs, targetTab.id)
+          } else {
+            res = await this.activeBrowser.evalInPage(skipJs)
+          }
+
+          if (res?.status === 'not_youtube') {
+            if (fast.allowBackgroundTab) {
+              const reply = 'YouTube tab reload karke dobara try karo (Doer Bridge reload zaroori hai).'
+              onEvent?.({ type: 'status', text: '↳ youtube_skip_ad: tab eval hit non-YouTube page' })
+              onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
+              return reply
+            }
+            logLine('fastpath', 'SKIP_AD_NOT_YOUTUBE -> falling back to Sarvam 105B')
+            onEvent?.({
+              type: 'status',
+              text: '↳ active tab is not YouTube — asking Sarvam 105B...'
+            })
+          } else {
+            const reply =
+              res?.status === 'skipped'
+                ? `YouTube ad skip kar diya${targetLabel}.`
+                : res?.status === 'waiting'
+                  ? `Skip button abhi ready nahi hai${targetLabel}.`
+                  : `Abhi koi skippable YouTube ad nahi chal raha${targetLabel}.`
+            onEvent?.({ type: 'status', text: `↳ youtube_skip_ad: ${res?.status ?? 'none'}${targetLabel}` })
+            onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
+            return reply
+          }
         }
         if (fast.kind === 'open_app') {
           const child = spawn(fast.command, [], { detached: true, stdio: 'ignore', shell: true })
           child.unref()
           onEvent?.({ type: 'status', text: `↳ open_app: Launched "${fast.command}"` })
-          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'atspi_list_windows') {
@@ -263,7 +344,7 @@ export class DoerAgent {
             .slice(0, 8)
           const reply = names.length ? `Open windows: ${names.join(', ')}.` : 'Koi open window nahi mili.'
           onEvent?.({ type: 'status', text: `↳ atspi_list_windows: ${names.length} found` })
-          onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0 })
+          onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return reply
         }
       } catch (err) {
@@ -297,7 +378,7 @@ export class DoerAgent {
 
     const historyContext = this.formatRecentHistory()
     const messages: ChatMessage[] = [
-      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: buildSystemPrompt(resolvedLang) },
       { role: 'user', content: `${historyContext}${initialContext}User command: ${instruction}` }
     ]
 
@@ -435,10 +516,15 @@ export class DoerAgent {
           logLine('tool', `step=${step} name=${name} args=${JSON.stringify(args)} -> ${firstLine}`)
           onEvent?.({ type: 'status', text: `↳ ${name}: ${firstLine}` })
 
-          // If the user explicitly clicked Deny inside a skill, stop immediately instead of letting the LLM retry elsewhere.
-          if (name === 'run_skill' && output.startsWith('SKILL FAILED: Cancelled')) {
+          // Stop immediately if the user clicked Deny or a skill detected an ambiguous target / login screen.
+          if (
+            name === 'run_skill' &&
+            (output.startsWith('SKILL FAILED: Cancelled') ||
+              output.startsWith('SKILL FAILED: Ambiguous server') ||
+              output.startsWith('SKILL FAILED: Login required'))
+          ) {
             const msg = output.split('\n')[0].replace(/^SKILL FAILED:\s*/, '')
-            logLine('run', `CANCELLED steps=${step} calls=${this.sarvam.sessionCalls - startCalls} tokens=${this.sarvam.sessionTokens - startTokens}`)
+            logLine('run', `STOPPED steps=${step} calls=${this.sarvam.sessionCalls - startCalls} tokens=${this.sarvam.sessionTokens - startTokens}`)
             this.rememberTurn(instruction, msg)
             onEvent?.({
               type: 'result',
