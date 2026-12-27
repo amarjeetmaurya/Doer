@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 import { z } from 'zod'
 import { isSafeBrowserTarget } from '../browser/snapshot'
 import { checkShellCommand } from '../core/safety'
+import type { MediaControlAction, MediaPlatformArg, SupportedMediaPlatform } from './skills/media'
+import { parseTimestampSeconds, type YoutubePlayerAction } from './skills/youtube'
 
 export type FastPathAction =
   | { kind: 'browser_open'; target: string; reply: string; label: string }
@@ -12,6 +14,9 @@ export type FastPathAction =
   | { kind: 'browser_history'; action: 'back' | 'forward' | 'reload'; reply: string; label: string }
   | { kind: 'browser_list_tabs'; label: string }
   | { kind: 'youtube_skip_ad'; allowBackgroundTab: boolean; label: string }
+  | { kind: 'youtube_player'; action: YoutubePlayerAction; seconds?: number; label: string }
+  | { kind: 'media_play'; query: string; platform: SupportedMediaPlatform; label: string }
+  | { kind: 'media_control'; action: MediaControlAction; platform: MediaPlatformArg; label: string }
   | { kind: 'open_app'; command: string; reply: string; label: string }
   | { kind: 'atspi_list_windows'; label: string }
 
@@ -99,8 +104,12 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
     }
   }
 
-  // 2. YouTube search (Hinglish & English) — skip if multi-step ("play", "click", "first video", etc.).
-  if (!/\b(play|click|first|second|top|summary|summarize|then|and then|baad)\b/i.test(cmd)) {
+  // 2. YouTube search (Hinglish & English) — skip if multi-step ("play", "click", "tell me", etc.).
+  if (
+    !/\b(play|click|first|second|top|summary|summarize|then|and then|baad|tell|read|what|check|show|batao|list)\b/i.test(
+      cmd
+    )
+  ) {
     const ytMatch =
       cmd.match(/youtube\s+(?:kholo|open|pe|par)\s+(?:aur|and)?\s*(.+?)\s+(?:search|khojo)(?:\s+karo)?[.!?]*$/i) ??
       cmd.match(/(?:open|kholo)\s+youtube\s+(?:and|aur)\s+(?:search|find)\s+(?:for\s+)?(.+?)[.!?]*$/i) ??
@@ -146,7 +155,10 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
   if (/^(?:fast\s+scroll|scroll\s+fast|faster\s+scroll|scroll\s+faster|faster|tez\s+scroll(?:\s+karo)?)$/.test(norm)) {
     return { kind: 'browser_autoscroll', mode: 'faster', direction: 'down', reply: 'Scroll speed fast kar di.', label: 'fastpath:scroll-fast' }
   }
-  if (/^(?:continues?d?\s+scroll(?:ing)?|keeps?\s+scroll(?:ing)?|auto\s+scroll|scroll\s+continues?|normal\s+scroll|scroll\s+normal|lagatar\s+scroll(?:\s+karo)?)$/.test(norm)) {
+  if (/^(?:continues?d?\s+scroll(?:ing)?\s+up|keeps?\s+scroll(?:ing)?\s+up|auto\s+scroll\s+up|lagatar\s+upar\s+scroll(?:\s+karo)?)$/.test(norm)) {
+    return { kind: 'browser_autoscroll', mode: 'start', speed: 2.5, direction: 'up', reply: 'Upar continuous scroll shuru.', label: 'fastpath:scroll-auto-up' }
+  }
+  if (/^(?:continues?d?\s+scroll(?:ing)?(?:\s+down)?|keeps?\s+scroll(?:ing)?(?:\s+down)?|auto\s+scroll(?:\s+down)?|scroll\s+continues?|normal\s+scroll|scroll\s+normal|lagatar\s+(?:neeche\s+)?scroll(?:\s+karo)?)$/.test(norm)) {
     return { kind: 'browser_autoscroll', mode: 'start', speed: 2.5, direction: 'down', reply: 'Continuous scroll shuru.', label: 'fastpath:scroll-auto' }
   }
   if (/^(?:scroll|scroll\s+karo|scroll\s+down|page\s+down|neeche\s+scroll(?:\s+karo)?|scroll\s+neeche(?:\s+karo)?)$/.test(norm)) {
@@ -182,18 +194,115 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
     return { kind: 'youtube_skip_ad', allowBackgroundTab: false, label: 'fastpath:skip-ad' }
   }
 
+  // 4a. Instant 0-token YouTube seek (requires an explicit timestamp like "1:25", "2 min", "45 sec").
+  const seekMatch =
+    cmd.match(
+      /^(?:can\s+you\s+|please\s+)?(?:play\s+(?:it|this|that|the)?\s*(?:video|song)?\s*|start\s+(?:it|this|that|the)?\s*(?:video|song)?\s*|jump\s+|seek\s+|skip\s+|drag\s+|go\s+|move\s+)(?:at|from|to)\s+(.+?)[.!?]*$/i
+    ) ??
+    cmd.match(
+      /^(?:can\s+you\s+|please\s+)?(?:from|at)\s+(.+?)[.!?]*$/i
+    ) ??
+    cmd.match(
+      /^(.+?)\s+(?:se|pe|par)\s+(?:play|start|chala(?:o|na)?|le\s+jao|jao)(?:\s+karo|\s+do)?[.!?]*$/i
+    )
+  if (seekMatch?.[1]) {
+    const seconds = parseTimestampSeconds(seekMatch[1], true)
+    if (seconds !== null) {
+      return { kind: 'youtube_player', action: 'seek', seconds, label: 'fastpath:youtube-seek' }
+    }
+  }
+
+  // 4a-2. Instant 0-token explicit-platform media control & play (e.g. "play X on spotify", "pause spotify").
+  const parseExplicitMediaPlatform = (raw: string): SupportedMediaPlatform | null => {
+    const low = raw.toLowerCase().trim()
+    if (/^(?:spotify|soptify|spotfy)$/.test(low)) return 'spotify'
+    if (/^(?:youtube\s+music|yt\s+music)$/.test(low)) return 'youtube_music'
+    if (/^(?:youtube|yt)$/.test(low)) return 'youtube'
+    return null
+  }
+  const ctrlMatch =
+    cmd.match(
+      /^(?:can\s+you\s+|please\s+)?(?:play\s+(?:the\s+)?)?(pause|play|resume|mute|unmute|next|previous|prev)(?:\s+(?:the\s+)?(?:song|track|music|video))?(?:\s+on)?\s+(spotify|soptify|spotfy|youtube\s+music|yt\s+music|youtube|yt)[.!?]*$/i
+    ) ??
+    cmd.match(
+      /^(spotify|soptify|spotfy|youtube\s+music|yt\s+music|youtube|yt)\s+(pause|play|resume|mute|unmute|next|previous|prev)(?:\s+karo|\s+kar\s+do)?[.!?]*$/i
+    )
+  if (ctrlMatch) {
+    const firstIsPlatform = parseExplicitMediaPlatform(ctrlMatch[1]) !== null
+    const platform = parseExplicitMediaPlatform(firstIsPlatform ? ctrlMatch[1] : ctrlMatch[2])
+    const rawAction = (firstIsPlatform ? ctrlMatch[2] : ctrlMatch[1]).toLowerCase()
+    const action: MediaControlAction =
+      rawAction === 'resume' ? 'play' : rawAction === 'prev' ? 'previous' : (rawAction as MediaControlAction)
+    if (platform) {
+      return {
+        kind: 'media_control',
+        action,
+        platform,
+        label: `fastpath:media-${action}`
+      }
+    }
+  }
+
+  // Platform-less media controls (auto-detects whichever open media tab is playing in the background).
+  if (/^(?:can\s+you\s+|please\s+)?(?:play\s+(?:the\s+)?|skip\s+(?:to\s+(?:the\s+)?)?)?(?:next\s+(?:song|track|music|video)|next|agla\s+gaana(?:\s+chalao)?)$/.test(norm)) {
+    return { kind: 'media_control', action: 'next', platform: 'auto', label: 'fastpath:media-next-auto' }
+  }
+  if (/^(?:can\s+you\s+|please\s+)?(?:play\s+(?:the\s+)?|go\s+(?:back\s+)?to\s+(?:the\s+)?)?(?:(?:previous|prev)\s+(?:song|track|music|video)|previous|prev|pichla\s+gaana(?:\s+chalao)?)$/.test(norm)) {
+    return { kind: 'media_control', action: 'previous', platform: 'auto', label: 'fastpath:media-prev-auto' }
+  }
+  if (/^(?:can\s+you\s+|please\s+)?(?:pause(?:\s+(?:the\s+)?(?:song|track|music|video))?|gaana\s+roko)$/.test(norm)) {
+    return { kind: 'media_control', action: 'pause', platform: 'auto', label: 'fastpath:media-pause-auto' }
+  }
+  if (/^(?:can\s+you\s+|please\s+)?(?:resume(?:\s+(?:the\s+)?(?:song|track|music|video))?|play\s+(?:the\s+)?(?:music|song|track))$/.test(norm)) {
+    return { kind: 'media_control', action: 'play', platform: 'auto', label: 'fastpath:media-play-auto' }
+  }
+  if (/^(?:can\s+you\s+|please\s+)?(?:mute(?:\s+(?:the\s+)?(?:song|track|music|video))?)$/.test(norm)) {
+    return { kind: 'media_control', action: 'mute', platform: 'auto', label: 'fastpath:media-mute-auto' }
+  }
+  if (/^(?:can\s+you\s+|please\s+)?(?:unmute(?:\s+(?:the\s+)?(?:song|track|music|video))?)$/.test(norm)) {
+    return { kind: 'media_control', action: 'unmute', platform: 'auto', label: 'fastpath:media-unmute-auto' }
+  }
+
+  if (
+    !/\b(and|then|and then|baad|drag|seek|jump|skip|minute|minutes|min|mins|sec|secs|second|seconds)\b/i.test(cmd) &&
+    !/\d+:\d+/.test(cmd)
+  ) {
+    const playMatch =
+      cmd.match(
+        /^(?:can\s+you\s+|please\s+)?play\s+(.+?)\s+on\s+(spotify|soptify|spotfy|youtube\s+music|yt\s+music|youtube|yt)[.!?]*$/i
+      ) ??
+      cmd.match(
+        /^(spotify|soptify|spotfy|youtube\s+music|yt\s+music|youtube|yt)\s+(?:pe|par)\s+(.+?)\s+(?:play|chala(?:o|na)?)(?:\s+karo|\s+kar\s+do)?[.!?]*$/i
+      )
+    if (playMatch) {
+      const firstIsPlatform = parseExplicitMediaPlatform(playMatch[1]) !== null
+      const platform = parseExplicitMediaPlatform(firstIsPlatform ? playMatch[1] : playMatch[2])
+      const rawQuery = (firstIsPlatform ? playMatch[2] : playMatch[1])
+        .replace(/^["']|["']$/g, '')
+        .replace(/\b(song|track|music|video)\s*$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      if (platform && rawQuery.length >= 2 && !/^(?:any|some|a|the|one|this|that|it)$/i.test(rawQuery)) {
+        return {
+          kind: 'media_play',
+          query: rawQuery,
+          platform,
+          label: `fastpath:media-play:${platform}`
+        }
+      }
+    }
+  }
+
   // 4b. Hybrid 0-token text-match click (falls back to Sarvam 105B if ambiguous or not found).
   if (
-    !/\b(first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad|live|right now|rn)\b/i.test(cmd) &&
-    !/^play\b.*\b(?:on|in|pe|par)\b/i.test(cmd)
+    !/\d+:\d+/.test(cmd) &&
+    !/\b(first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad|live|right now|rn|sec|secs|second|seconds|min|mins|minute|minutes|drag|seek|jump|skip|start|from)\b/i.test(cmd)
   ) {
     const clickMatch =
       cmd.match(/^(?:click|press|tap)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link|video|tab|item|option|here|in\s+the\s+sidebar|from\s+the\s+sidebar))?[.!?]*$/i) ??
       cmd.match(/^go\s+to\s+(?:the\s+)?(.+?)(?:\s+(?:tab|page|section|button|link|option|here|in\s+the\s+sidebar|from\s+the\s+sidebar))?[.!?]*$/i) ??
       cmd.match(/^open\s+(?:the\s+)?(.+?)\s+(?:tab|option|section|here|in\s+the\s+sidebar|from\s+the\s+sidebar)(?:\s+(?:here|in\s+the\s+sidebar|from\s+the\s+sidebar))*[.!?]*$/i) ??
-      cmd.match(/^(.+?)\s+(?:pe|par)\s+click(?:\s+karo)?[.!?]*$/i) ??
-      cmd.match(/^play\s+(?:the\s+)?(.+?)(?:\s+video)?[.!?]*$/i) ??
-      cmd.match(/^(.+?)\s+play\s+karo[.!?]*$/i)
+      cmd.match(/^(.+?)\s+(?:pe|par)\s+click(?:\s+karo)?[.!?]*$/i)
 
     if (clickMatch?.[1]) {
       const query = clickMatch[1]

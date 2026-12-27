@@ -1,12 +1,20 @@
 import { spawn } from 'node:child_process'
 import { SarvamClient, type ChatMessage } from '../ai/sarvam'
 import { ChromeBridge } from '../browser/chrome-bridge'
+import { BrowserGlow } from '../browser/overlay'
 import { BrowserController } from '../browser/playwright'
 import { logLine } from '../core/logger'
 import { checkClickAction, checkShellCommand } from '../core/safety'
 import { AtspiClient } from '../desktop/atspi'
 import { matchFastPath, rememberFastPath } from './fastpath'
 import { buildSystemPrompt } from './prompt'
+import {
+  runMediaControl,
+  runMediaPlay,
+  type MediaControlAction,
+  type MediaPlatformArg
+} from './skills/media'
+import { runYoutubePlayerControl } from './skills/youtube'
 import {
   detectScriptLanguage,
   type LanguagePreference
@@ -26,7 +34,7 @@ import {
 } from './tools'
 
 const MAX_STEPS = 10
-const MAX_OUTPUT_CHARS = 2500
+const MAX_OUTPUT_CHARS = 4200
 
 export type AgentEvent = DoerEvent
 
@@ -41,24 +49,55 @@ const SNAPSHOT_TOOLS = new Set([
   'atspi_get_tree'
 ])
 
+function isSnapshotToolContent(content: string | null | undefined): boolean {
+  if (!content) return false
+  if (/^(?:ALREADY_CLICKED|ALREADY_SENT|ERROR|CANCELLED|BLOCKED|SKIPPED):/i.test(content)) {
+    return false
+  }
+  return (
+    content.includes('\nURL: ') ||
+    content.startsWith('Page: ') ||
+    content.startsWith('Window: ') ||
+    content.startsWith('OPENED ')
+  )
+}
+
 function pruneOldSnapshots(messages: ChatMessage[]): ChatMessage[] {
   let latestSnapshotIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
-    if (m.role === 'tool' && m.name && SNAPSHOT_TOOLS.has(m.name)) {
+    if (
+      m.role === 'tool' &&
+      m.name &&
+      SNAPSHOT_TOOLS.has(m.name) &&
+      isSnapshotToolContent(m.content)
+    ) {
       latestSnapshotIdx = i
       break
     }
   }
   if (latestSnapshotIdx === -1) return messages
   return messages.map((m, idx) => {
-    if (idx === 1 && m.role === 'user' && m.content?.startsWith('[Current active browser tab]\n')) {
-      const cmdPart = m.content.split('\n\nUser command: ')[1]
-      if (cmdPart !== undefined) {
-        return { ...m, content: `[initial tab snapshot omitted to save tokens]\n\nUser command: ${cmdPart}` }
+    if (idx === 1 && m.role === 'user' && m.content) {
+      const snapStart = m.content.indexOf('[Current active browser tab]\n')
+      const cmdMarker = '\n\nUser command: '
+      const cmdIdx = m.content.indexOf(cmdMarker)
+      if (snapStart !== -1 && cmdIdx > snapStart) {
+        const before = m.content.slice(0, snapStart)
+        const after = m.content.slice(cmdIdx + cmdMarker.length)
+        return {
+          ...m,
+          content: `${before}[initial tab snapshot omitted to save tokens]${cmdMarker}${after}`
+        }
       }
     }
-    if (idx < latestSnapshotIdx && m.role === 'tool' && m.name && SNAPSHOT_TOOLS.has(m.name)) {
+    if (
+      idx < latestSnapshotIdx &&
+      m.role === 'tool' &&
+      m.name &&
+      SNAPSHOT_TOOLS.has(m.name) &&
+      isSnapshotToolContent(m.content)
+    ) {
       return { ...m, content: '[previous snapshot omitted to save tokens]' }
     }
     return m
@@ -101,11 +140,26 @@ function findBestClickMatch(
   return scored[0]
 }
 
+const BROWSER_GLOW_TOOLS = new Set([
+  'browser_open',
+  'browser_new_tab',
+  'browser_switch_tab',
+  'browser_press_key',
+  'browser_snapshot',
+  'browser_read_text',
+  'browser_click',
+  'browser_type',
+  'browser_history',
+  'browser_scroll',
+  'run_skill'
+])
+
 export class DoerAgent {
   public readonly sarvam = new SarvamClient()
   public readonly browser = new BrowserController()
   public readonly bridge = new ChromeBridge()
   public readonly atspi = new AtspiClient()
+  private readonly glow = new BrowserGlow()
   private abortController: AbortController | null = null
   private recentHistory: Array<{ user: string; assistant: string }> = []
 
@@ -133,6 +187,7 @@ export class DoerAgent {
     this.abortController = null
     if (stopScrolling) {
       this.activeBrowser.autoScroll('stop').catch(() => {})
+      this.glow.clear(this.activeBrowser).catch(() => {})
     }
   }
 
@@ -168,6 +223,24 @@ export class DoerAgent {
       | null = null
     let toolCallCount = 0
 
+    const wrappedApproval: ApprovalHandler | undefined = onApproval
+      ? async (title, detail) => {
+          const hadGlow = this.glow.isShowing()
+          if (hadGlow) {
+            await this.glow.show(this.activeBrowser, 'approval').catch(() => {})
+          }
+          try {
+            return await onApproval(title, detail)
+          } finally {
+            if (hadGlow && !ac.signal.aborted) {
+              await this.glow.show(this.activeBrowser, 'active').catch(() => {})
+            }
+          }
+        }
+      : undefined
+
+    let usedBrowser = false
+
     // 1. Fast-path / local cache check (0 LLM tokens, < 1s).
     const fast = matchFastPath(instruction)
     if (fast) {
@@ -186,18 +259,21 @@ export class DoerAgent {
               text: `↳ no single exact match for "${fast.query}" — asking Sarvam 105B...`
             })
           } else {
+            await this.glow.show(b, 'active')
             const safety = checkClickAction(match.label, snap.url)
             if (safety.needsApproval) {
-              const ok = onApproval
-                ? await onApproval(safety.title ?? 'Approve clicking element?', `"${match.label}"\n(${safety.reason})`)
+              const ok = wrappedApproval
+                ? await wrappedApproval(safety.title ?? 'Approve clicking element?', `"${match.label}"\n(${safety.reason})`)
                 : false
               if (!ok) {
                 const msg = 'Cancelled clicking that element.'
+                await this.glow.pulse(b, 'error')
                 onEvent?.({ type: 'result', text: msg, steps: 1, calls: 0, tokens: 0 })
                 return msg
               }
             }
             await b.click(match.id)
+            await this.glow.pulse(b, 'done')
             logLine('fastpath', `CLICK_TEXT_HIT id=${match.id} score=${match.score} label="${match.label}"`)
             onEvent?.({
               type: 'status',
@@ -211,23 +287,29 @@ export class DoerAgent {
         if (fast.kind === 'browser_open') {
           const b = this.activeBrowser
           const snap = await b.open(fast.target)
+          await this.glow.pulse(b, 'done')
           const via = this.bridge.isConnected() ? 'bridge' : 'playwright'
           onEvent?.({ type: 'status', text: `↳ browser_open (${via}): OPENED ${snap.url}` })
           onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_scroll') {
+          await this.glow.show(this.activeBrowser, 'active')
+          await this.activeBrowser.autoScroll('stop').catch(() => {})
           await this.activeBrowser.scroll(fast.direction)
+          await this.glow.pulse(this.activeBrowser, 'done')
           onEvent?.({ type: 'status', text: `↳ browser_scroll: ${fast.direction}` })
           onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_autoscroll') {
+          await this.glow.show(this.activeBrowser, 'active')
           const res = await this.activeBrowser.autoScroll(
             fast.mode,
             fast.speed ?? 2.5,
             fast.direction ?? 'down'
           )
+          await this.glow.pulse(this.activeBrowser, 'done')
           onEvent?.({
             type: 'status',
             text:
@@ -240,12 +322,14 @@ export class DoerAgent {
         }
         if (fast.kind === 'browser_history') {
           const snap = await this.activeBrowser.history(fast.action)
+          await this.glow.pulse(this.activeBrowser, 'done')
           onEvent?.({ type: 'status', text: `↳ browser_history (${fast.action}): ${snap.url}` })
           onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
         }
         if (fast.kind === 'browser_list_tabs') {
           const res = await this.activeBrowser.listTabs()
+          await this.glow.pulse(this.activeBrowser, 'done')
           const names = res.tabs.map((t) => `${t.id === res.active ? '* ' : ''}[${t.id}] ${t.title || t.url || '(untitled)'}`)
           const reply = names.length ? `Open tabs: ${names.join(' | ')}` : 'Koi open tab nahi mila.'
           onEvent?.({ type: 'status', text: `↳ browser_list_tabs: ${names.length} tab(s)` })
@@ -253,24 +337,45 @@ export class DoerAgent {
           return reply
         }
         if (fast.kind === 'youtube_skip_ad') {
-          const skipJs = `(() => {
+          const buildSkipJs = (useTrustedClick: boolean): string => `(() => {
             if (!/(^|\\.)youtube\\.com$/i.test(location.hostname)) return { status: 'not_youtube' };
             const strict = Array.from(document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern'));
             const scoped = Array.from(document.querySelectorAll('.ad-showing button[aria-label*="Skip" i], .video-ads button[aria-label*="Skip" i], .ytp-ad-player-overlay button[aria-label*="Skip" i]'));
-            const btn = [...strict, ...scoped].find((el) => {
+            const playerButtons = Array.from(document.querySelectorAll('#movie_player button, .html5-video-player button')).filter((el) => {
+              const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+              const txt = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+              return /^skip(?:\\s+ads?)?$/i.test(aria) || /^skip(?:\\s+ads?)?$/i.test(txt);
+            });
+            const btn = [...strict, ...scoped, ...playerButtons].find((el) => {
               const r = el.getBoundingClientRect();
               const cs = getComputedStyle(el);
-              return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && !el.disabled;
+              return (
+                r.width > 0 &&
+                r.height > 0 &&
+                cs.visibility !== 'hidden' &&
+                cs.display !== 'none' &&
+                cs.opacity !== '0' &&
+                cs.pointerEvents !== 'none' &&
+                !el.disabled &&
+                el.getAttribute('aria-disabled') !== 'true'
+              );
             });
             if (btn) {
+              const label = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.textContent || '')).replace(/\\s+/g, ' ').trim().slice(0, 60);
+              if (${useTrustedClick ? 'true' : 'false'}) {
+                btn.setAttribute('data-doer-id', '999999');
+                return { status: 'ready', label };
+              }
               btn.click();
-              return { status: 'skipped' };
+              return { status: 'skipped', label };
             }
             const adActive = Boolean(document.querySelector('.ad-showing, .ytp-ad-player-overlay, .ytp-ad-text'));
             return { status: adActive ? 'waiting' : 'none' };
           })()`
 
-          let res: { status: 'skipped' | 'waiting' | 'none' | 'not_youtube' } | null = null
+          let res: { status: 'ready' | 'skipped' | 'waiting' | 'none' | 'not_youtube'; label?: string } | null = null
+          let isBackground = false
+          let targetTabId: number | undefined
           let targetLabel = ''
           if (fast.allowBackgroundTab && this.bridge.isConnected()) {
             const list = await this.bridge.listTabs()
@@ -284,17 +389,36 @@ export class DoerAgent {
               list.tabs.find((t) => isYt(t.url))
             if (!targetTab) {
               const reply = 'Koi open YouTube tab nahi mila.'
+              logLine('fastpath', 'SKIP_AD status=no_youtube_tab')
               onEvent?.({ type: 'status', text: '↳ youtube_skip_ad: no YouTube tab open' })
               onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
               return reply
             }
-            targetLabel = targetTab.id === list.active ? '' : ' (background tab)'
-            res = await this.bridge.evalInPage(skipJs, targetTab.id)
+            isBackground = targetTab.id !== list.active
+            targetTabId = targetTab.id
+            targetLabel = isBackground ? ' (background tab)' : ''
+            res = await this.bridge.evalInPage(buildSkipJs(!isBackground), targetTab.id)
           } else {
-            res = await this.activeBrowser.evalInPage(skipJs)
+            res = await this.activeBrowser.evalInPage(buildSkipJs(true))
           }
 
-          if (res?.status === 'not_youtube') {
+          let finalStatus: 'skipped' | 'waiting' | 'none' | 'not_youtube' =
+            res?.status === 'ready' ? 'waiting' : (res?.status ?? 'none')
+          let via = isBackground ? 'synthetic' : 'none'
+          if (res?.status === 'ready') {
+            await this.glow.show(this.activeBrowser, 'active', targetTabId)
+            await this.activeBrowser.click(999999)
+            finalStatus = 'skipped'
+            via = 'trusted_click'
+          } else if (res?.status === 'skipped') {
+            finalStatus = 'skipped'
+          }
+          logLine(
+            'fastpath',
+            `SKIP_AD status=${finalStatus} via=${via} bg=${isBackground} label="${res?.label ?? ''}"`
+          )
+
+          if (finalStatus === 'not_youtube') {
             if (fast.allowBackgroundTab) {
               const reply = 'YouTube tab reload karke dobara try karo (Doer Bridge reload zaroori hai).'
               onEvent?.({ type: 'status', text: '↳ youtube_skip_ad: tab eval hit non-YouTube page' })
@@ -307,15 +431,62 @@ export class DoerAgent {
               text: '↳ active tab is not YouTube — asking Sarvam 105B...'
             })
           } else {
+            await this.glow.pulse(
+              this.activeBrowser,
+              finalStatus === 'skipped' ? 'done' : 'error',
+              targetTabId
+            )
             const reply =
-              res?.status === 'skipped'
+              finalStatus === 'skipped'
                 ? `YouTube ad skip kar diya${targetLabel}.`
-                : res?.status === 'waiting'
+                : finalStatus === 'waiting'
                   ? `Skip button abhi ready nahi hai${targetLabel}.`
                   : `Abhi koi skippable YouTube ad nahi chal raha${targetLabel}.`
-            onEvent?.({ type: 'status', text: `↳ youtube_skip_ad: ${res?.status ?? 'none'}${targetLabel}` })
+            onEvent?.({ type: 'status', text: `↳ youtube_skip_ad: ${finalStatus} (${via})${targetLabel}` })
             onEvent?.({ type: 'result', text: reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
             return reply
+          }
+        }
+        if (fast.kind === 'media_play') {
+          await this.glow.show(this.activeBrowser, 'active')
+          const res = await runMediaPlay(
+            this.activeBrowser,
+            { query: fast.query, platform: fast.platform },
+            instruction
+          )
+          await this.glow.pulse(this.activeBrowser, res.ok ? 'done' : 'error')
+          logLine('fastpath', `MEDIA_PLAY platform=${fast.platform} ok=${res.ok} query="${fast.query}"`)
+          onEvent?.({ type: 'status', text: `↳ media_play (${fast.platform}): ${res.message}` })
+          onEvent?.({ type: 'result', text: res.message, steps: 1, calls: 0, tokens: 0, lang: 'en-IN' })
+          return res.message
+        }
+        if (fast.kind === 'media_control') {
+          await this.glow.show(this.activeBrowser, 'active')
+          const res = await runMediaControl(
+            this.activeBrowser,
+            { action: fast.action as MediaControlAction, platform: fast.platform as MediaPlatformArg },
+            instruction
+          )
+          await this.glow.pulse(this.activeBrowser, res.ok ? 'done' : 'error')
+          logLine('fastpath', `MEDIA_CONTROL platform=${fast.platform} action=${fast.action} ok=${res.ok}`)
+          onEvent?.({ type: 'status', text: `↳ media_control (${fast.platform}:${fast.action}): ${res.message}` })
+          onEvent?.({ type: 'result', text: res.message, steps: 1, calls: 0, tokens: 0, lang: 'en-IN' })
+          return res.message
+        }
+        if (fast.kind === 'youtube_player') {
+          const outcome = await runYoutubePlayerControl(this.activeBrowser, fast.action, fast.seconds)
+          if (outcome.status === 'not_youtube') {
+            logLine('fastpath', 'PLAYER_NOT_YOUTUBE -> falling back to Sarvam 105B')
+            onEvent?.({
+              type: 'status',
+              text: '↳ active tab is not YouTube — asking Sarvam 105B...'
+            })
+          } else {
+            await this.glow.pulse(this.activeBrowser, outcome.result.ok ? 'done' : 'error')
+            logLine('fastpath', `PLAYER status=${outcome.status} action=${fast.action} seconds=${fast.seconds ?? ''}`)
+            onEvent?.({ type: 'status', text: `↳ youtube_player: ${outcome.result.message}` })
+            onEvent?.({ type: 'result', text: outcome.result.message, steps: 1, calls: 0, tokens: 0, lang: 'en-IN' })
+            return outcome.result.message
           }
         }
         if (fast.kind === 'open_app') {
@@ -342,6 +513,7 @@ export class DoerAgent {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         logLine('fastpath', `ERROR=${msg}`)
+        await this.glow.clear(this.activeBrowser)
         onEvent?.({ type: 'status', text: `↳ fast-path fell back to AI: ${msg}` })
       }
     }
@@ -352,12 +524,22 @@ export class DoerAgent {
       await this.bridge.autoScroll('stop').catch(() => {})
       try {
         const snap = await this.bridge.snapshot()
-        const isDiscord = snap.url.toLowerCase().includes('discord.com')
+        lastOpenedUrl = snap.url
+        const lowerUrl = snap.url.toLowerCase()
+        const isDiscord = lowerUrl.includes('discord.com')
+        const isWhatsapp = lowerUrl.includes('web.whatsapp.com')
+        const isSpotify = lowerUrl.includes('open.spotify.com')
         if (isDiscord) {
-          // On Discord, skip dumping 80 noisy DOM IDs so the fast non-reasoning model reliably
-          // calls our deterministic, approval-gated discord_* skills instead of clicking wrong servers.
-          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(Use run_skill for Discord: discord_open_channel, discord_send_channel, discord_open_dm, discord_send_dm, or discord_read_latest. Do NOT guess raw element IDs on Discord.)\n\n`
+          // On Discord, skip dumping 80 noisy DOM IDs so chat requests reliably use our
+          // deterministic, approval-gated discord_* skills; non-chat requests can still call browser_snapshot.
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(For reading/opening/sending Discord chats, use run_skill: discord_open_channel, discord_send_channel, discord_open_dm, discord_send_dm, or discord_read_latest — do NOT guess raw chat/server IDs. For non-chat pages like User Settings, Profile, or Voice, call browser_snapshot first and navigate normally.)\n\n`
           logLine('context', `DISCORD_SLIM url=${snap.url}`)
+        } else if (isWhatsapp) {
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(For reading/opening/sending WhatsApp chats, use run_skill: whatsapp_read_latest, whatsapp_open_chat, or whatsapp_send_message — do NOT guess raw chat IDs or scroll the chat list. For non-chat pages like Profile, Settings, Status, or Calls, call browser_snapshot first and navigate normally.)\n\n`
+          logLine('context', `WHATSAPP_SLIM url=${snap.url}`)
+        } else if (isSpotify) {
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Spotify, use run_skill: media_play or media_control with platform: "spotify" — do NOT click random play buttons blindly or claim a song is playing without verified playback state.)\n\n`
+          logLine('context', `SPOTIFY_SLIM url=${snap.url}`)
         } else {
           const formatted = this.bridge.formatSnapshot(snap).slice(0, MAX_OUTPUT_CHARS)
           initialContext = `[Current active browser tab]\n${formatted}\n\n`
@@ -395,11 +577,17 @@ export class DoerAgent {
               finishReason === 'length'
                 ? 'Model stopped before replying (output token limit hit). Please try again.'
                 : 'Model returned an empty reply without taking any action. Please rephrase or try again.'
+            if (usedBrowser) {
+              await this.glow.pulse(this.activeBrowser, 'error')
+            }
             onEvent?.({ type: 'error', text: errMsg })
             return errMsg
           }
           logLine('run', `DONE_DIRECT steps=${step} calls=${runCalls} tokens=${runTokens} finish=${finishReason ?? ''}`)
           this.rememberTurn(instruction, rawContent)
+          if (usedBrowser) {
+            await this.glow.pulse(this.activeBrowser, 'done')
+          }
           onEvent?.({
             type: 'result',
             text: rawContent,
@@ -430,6 +618,9 @@ export class DoerAgent {
             this.rememberTurn(instruction, msg)
             if (toolCallCount === 1 && singleSafeAction) {
               rememberFastPath(instruction, { ...singleSafeAction, reply: msg })
+            }
+            if (usedBrowser) {
+              await this.glow.pulse(this.activeBrowser, 'done')
             }
             onEvent?.({ type: 'result', text: msg, steps: step, calls: runCalls, tokens: runTokens })
             return msg
@@ -479,7 +670,7 @@ export class DoerAgent {
               const count = (clickCounts.get(key) ?? 0) + 1
               clickCounts.set(key, count)
               if (count >= 3) {
-                const msg = `ALREADY_CLICKED: Element [${p.data.element_id}] was already clicked ${count - 1} times with no change. Try a different element or call finish honestly.`
+                const msg = `ALREADY_CLICKED: Element [${p.data.element_id}] on ${lastOpenedUrl || 'this page'} was already clicked ${count - 1} times. Try a different element, use a matching skill, or call finish honestly.`
                 logLine('guard', msg)
                 onEvent?.({ type: 'status', text: `↳ guard: prevented repeat click [${p.data.element_id}]` })
                 messages.push({ role: 'tool', tool_call_id: call.id, name, content: msg })
@@ -488,12 +679,20 @@ export class DoerAgent {
             }
           }
 
+          if (BROWSER_GLOW_TOOLS.has(name)) {
+            usedBrowser = true
+            await this.glow.show(this.activeBrowser, 'active')
+          } else if (this.glow.isShowing()) {
+            await this.glow.clear(this.activeBrowser)
+          }
+
           let output: string
           try {
             output = await executeTool(name, args, {
               activeBrowser: this.activeBrowser,
               atspi: this.atspi,
-              onApproval,
+              onApproval: wrappedApproval,
+              userCommand: instruction,
               getLastUrl: () => lastOpenedUrl,
               setLastUrl: (u) => {
                 lastOpenedUrl = u
@@ -503,9 +702,26 @@ export class DoerAgent {
             output = `ERROR: ${err instanceof Error ? err.message : String(err)}`
           }
 
-          const firstLine = output.split('\n')[0]?.slice(0, 140) ?? ''
+          if (
+            usedBrowser &&
+            (name === 'browser_open' ||
+              name === 'browser_new_tab' ||
+              name === 'browser_switch_tab' ||
+              name === 'browser_click' ||
+              name === 'browser_history' ||
+              name === 'run_skill')
+          ) {
+            await this.glow.show(this.activeBrowser, 'active')
+          }
+
+          const outLines = output.split('\n')
+          const firstLine = outLines[0]?.slice(0, 140) ?? ''
+          const urlLine = name === 'browser_click' ? outLines.find((l) => l.startsWith('URL: '))?.slice(0, 120) : undefined
           console.log(`[doer step ${step}] ${name} -> ${firstLine}`)
-          logLine('tool', `step=${step} name=${name} args=${JSON.stringify(args)} -> ${firstLine}`)
+          logLine(
+            'tool',
+            `step=${step} name=${name} args=${JSON.stringify(args)} -> ${firstLine}${urlLine ? ` | ${urlLine}` : ''}`
+          )
           onEvent?.({ type: 'status', text: `↳ ${name}: ${firstLine}` })
 
           // Stop immediately if the user denied an approval popup or a skill hit an ambiguous target / login screen.
@@ -519,6 +735,9 @@ export class DoerAgent {
             const msg = output.split('\n')[0].replace(/^(?:SKILL FAILED|CANCELLED):\s*/, '')
             logLine('run', `STOPPED steps=${step} calls=${this.sarvam.sessionCalls - startCalls} tokens=${this.sarvam.sessionTokens - startTokens}`)
             this.rememberTurn(instruction, msg)
+            if (usedBrowser) {
+              await this.glow.pulse(this.activeBrowser, 'error')
+            }
             onEvent?.({
               type: 'result',
               text: msg,
@@ -540,15 +759,22 @@ export class DoerAgent {
 
       const limitMsg = `Reached the ${MAX_STEPS}-step safety limit before finishing.`
       logLine('run', `LIMIT calls=${this.sarvam.sessionCalls - startCalls} tokens=${this.sarvam.sessionTokens - startTokens}`)
+      if (usedBrowser) {
+        await this.glow.pulse(this.activeBrowser, 'error')
+      }
       onEvent?.({ type: 'error', text: limitMsg })
       return limitMsg
     } catch (err) {
       if (ac.signal.aborted) {
+        await this.glow.clear(this.activeBrowser)
         onEvent?.({ type: 'status', text: 'Stopped.' })
         return 'Stopped.'
       }
       const msg = err instanceof Error ? err.message : String(err)
       logLine('run', `ERROR=${msg}`)
+      if (usedBrowser) {
+        await this.glow.pulse(this.activeBrowser, 'error')
+      }
       onEvent?.({ type: 'error', text: msg })
       return `Error: ${msg}`
     } finally {

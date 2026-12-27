@@ -319,12 +319,14 @@ async function handle(msg) {
           const s = window.__doerScroll || { active: false, raf: 0, speed: ${defaultSpeed}, dir: ${dir}, acc: 0 };
           if ('${mode}' === 'slower') {
             s.speed = s.active ? Math.max(0.25, Number((s.speed * 0.6).toFixed(2))) : 1.0;
+            if (!s.active) s.dir = ${dir};
           } else if ('${mode}' === 'faster') {
             s.speed = s.active ? Math.min(20, Number((s.speed * 1.5).toFixed(2))) : 5.0;
+            if (!s.active) s.dir = ${dir};
           } else {
             s.speed = ${defaultSpeed};
+            s.dir = ${dir};
           }
-          s.dir = ${dir};
           window.__doerScroll = s;
           if (s.active) return { active: true, speed: s.speed };
           s.active = true;
@@ -335,7 +337,7 @@ async function handle(msg) {
             const px = Math.trunc(s.acc);
             if (px >= 1) {
               s.acc -= px;
-              window.scrollBy(0, px * s.dir);
+              window.scrollBy({ top: px * s.dir, behavior: 'instant' });
             }
             const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
             const atTop = window.scrollY <= 0;

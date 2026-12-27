@@ -180,12 +180,14 @@ export class BrowserController implements BrowserDriver {
         const st = w.__doerScroll ?? { active: false, raf: 0, speed: s, dir: d, acc: 0 }
         if (m === 'slower') {
           st.speed = st.active ? Math.max(0.25, Number((st.speed * 0.6).toFixed(2))) : 1.0
+          if (!st.active) st.dir = d
         } else if (m === 'faster') {
           st.speed = st.active ? Math.min(20, Number((st.speed * 1.5).toFixed(2))) : 5.0
+          if (!st.active) st.dir = d
         } else {
           st.speed = s
+          st.dir = d
         }
-        st.dir = d
         w.__doerScroll = st
         if (st.active) return { active: true, speed: st.speed }
         st.active = true
@@ -196,7 +198,7 @@ export class BrowserController implements BrowserDriver {
           const px = Math.trunc(st.acc)
           if (px >= 1) {
             st.acc -= px
-            window.scrollBy(0, px * st.dir)
+            window.scrollBy({ top: px * st.dir, behavior: 'instant' })
           }
           const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2
           const atTop = window.scrollY <= 0

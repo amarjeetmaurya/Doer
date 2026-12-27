@@ -17,9 +17,13 @@ export const SNAPSHOT_JS = `
   const all = Array.from(document.querySelectorAll(sel));
   const priorityOf = (el) => {
     const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
     const ce = el.getAttribute('contenteditable');
-    if (tag === 'input' || tag === 'textarea' || role === 'textbox' || role === 'combobox' || ce === '' || ce === 'true') return 0;
+    const isTextInput =
+      tag === 'input' &&
+      !['checkbox', 'radio', 'range', 'color', 'file', 'submit', 'button', 'image', 'reset'].includes(type);
+    if (isTextInput || tag === 'textarea' || role === 'textbox' || role === 'combobox' || ce === '' || ce === 'true') return 0;
     if (role === 'treeitem' || (el.getAttribute('data-list-item-id') || '').startsWith('guildsnav___')) return 1;
     return 2;
   };
@@ -87,7 +91,7 @@ export const SNAPSHOT_JS = `
     if (tag === 'select' && el.selectedOptions && el.selectedOptions.length) {
       extra += ' selected="' + el.selectedOptions[0].text.slice(0, 40) + '"';
     }
-    if (!label && !extra && (role === 'link' || role === 'div' || role === 'span')) continue;
+    if (!label && !extra && (role === 'link' || role === 'div' || role === 'span' || role === 'range')) continue;
 
     n++;
     el.setAttribute('data-doer-id', String(n));

@@ -5,6 +5,7 @@ import type { ApprovalHandler } from '../tools'
 export interface SkillContext {
   browser: BrowserDriver
   onApproval?: ApprovalHandler
+  userCommand?: string
 }
 
 export interface SkillResult {

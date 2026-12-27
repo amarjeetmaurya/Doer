@@ -284,6 +284,7 @@ export interface ToolContext {
   activeBrowser: BrowserDriver
   atspi: AtspiClient
   onApproval?: ApprovalHandler
+  userCommand?: string
   getLastUrl: () => string
   setLastUrl: (url: string) => void
 }
@@ -294,7 +295,7 @@ function checkFakeYoutubeUrl(target: string): string | null {
     if (!/(^|\.)youtube\.com$/i.test(u.hostname) || u.pathname !== '/watch') return null
     const v = u.searchParams.get('v') ?? ''
     if (/^[A-Za-z0-9_-]{11}$/.test(v)) return null
-    return `ERROR: Invalid YouTube video ID "${v}" in "${target}". Never guess YouTube /watch?v=... URLs — call run_skill("youtube_search_and_play", { query: "${v || '...'}" }) instead.`
+    return `ERROR: Invalid YouTube video ID "${v}" in "${target}". Never guess YouTube /watch?v=... URLs — call run_skill("media_play", { query: "${v || '...'}", platform: "youtube" }) instead.`
   } catch {
     return null
   }
@@ -333,15 +334,18 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     case 'browser_switch_tab': {
       const { tab_id } = TabIdSchema.parse(rawArgs)
       const snap = await b.switchTab(tab_id)
+      ctx.setLastUrl(snap.url)
       return `SWITCHED TO TAB [${tab_id}]: ${snap.url}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_press_key': {
       const { key } = KeySchema.parse(rawArgs)
       const snap = await b.pressKey(key)
+      ctx.setLastUrl(snap.url)
       return b.formatSnapshot(snap)
     }
     case 'browser_snapshot': {
       const snap = await b.snapshot()
+      ctx.setLastUrl(snap.url)
       return b.formatSnapshot(snap)
     }
     case 'browser_read_text': {
@@ -377,12 +381,17 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           }
         }
       }
+      const prevUrl = meta?.url || ctx.getLastUrl()
       const snap = await b.click(element_id)
-      return b.formatSnapshot(snap)
+      ctx.setLastUrl(snap.url)
+      const clickedLabel = meta?.label ? ` "${meta.label.slice(0, 80)}"` : ''
+      const navNote = prevUrl && prevUrl !== snap.url ? ` (navigated to ${snap.url})` : ''
+      return `CLICKED [${element_id}]${clickedLabel}${navNote}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_type': {
       const { element_id, text, press_enter } = BrowserTypeSchema.parse(rawArgs)
       const snap = await b.type(element_id, text, press_enter ?? false)
+      ctx.setLastUrl(snap.url)
       const prefix = press_enter
         ? `TYPED AND PRESSED ENTER: "${text}" into [${element_id}]. Do NOT repeat this send — call finish if the task is done.\n`
         : ''
@@ -391,11 +400,13 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     case 'browser_history': {
       const { action } = HistorySchema.parse(rawArgs)
       const snap = await b.history(action)
+      ctx.setLastUrl(snap.url)
       return `HISTORY ${action.toUpperCase()}: ${snap.url}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_scroll': {
       const { direction } = BrowserScrollSchema.parse(rawArgs)
       const snap = await b.scroll(direction ?? 'down')
+      ctx.setLastUrl(snap.url)
       return b.formatSnapshot(snap)
     }
     case 'atspi_list_windows': {
@@ -436,11 +447,14 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       const { name: skillName, args } = RunSkillSchema.parse(rawArgs)
       const res = await runSkill(skillName, args ?? {}, {
         browser: b,
-        onApproval: ctx.onApproval
+        onApproval: ctx.onApproval,
+        userCommand: ctx.userCommand
       })
       return res.ok
         ? `SKILL OK: ${res.message}\n(Answer the user's question concisely using the result above via finish.)`
-        : `SKILL FAILED: ${res.message}\n(If a visible server/channel list above clearly matches what the user meant, retry the skill ONCE with that exact name; otherwise call finish honestly — do NOT click randomly.)`
+        : res.message.startsWith('Wrong tool —')
+          ? `SKILL FAILED: ${res.message}`
+          : `SKILL FAILED: ${res.message}\n(If a visible server/channel list above clearly matches what the user meant, retry the skill ONCE with that exact name; otherwise call finish honestly — do NOT click randomly.)`
     }
     case 'open_app': {
       const { command } = CommandSchema.parse(rawArgs)

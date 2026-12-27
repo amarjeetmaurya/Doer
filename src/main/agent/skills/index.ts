@@ -1,14 +1,16 @@
 import { discordSkills } from './discord'
 import type { SkillContext, SkillDefinition, SkillResult } from './helpers'
+import { mediaSkills } from './media'
 import { sarvamSkills } from './sarvam'
-import { youtubeSkills } from './youtube'
+import { whatsappSkills } from './whatsapp'
 
 export type { SkillContext, SkillDefinition, SkillResult }
 
 export const SKILLS: Record<string, SkillDefinition> = {
   ...discordSkills,
+  ...mediaSkills,
   ...sarvamSkills,
-  ...youtubeSkills
+  ...whatsappSkills
 }
 
 export async function runSkill(
