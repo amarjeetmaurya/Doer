@@ -1,4 +1,5 @@
 import { discordSkills } from './discord'
+import { gdriveSkills } from './gdrive'
 import type { SkillContext, SkillDefinition, SkillResult } from './helpers'
 import { mediaSkills } from './media'
 import { sarvamSkills } from './sarvam'
@@ -8,6 +9,7 @@ export type { SkillContext, SkillDefinition, SkillResult }
 
 export const SKILLS: Record<string, SkillDefinition> = {
   ...discordSkills,
+  ...gdriveSkills,
   ...mediaSkills,
   ...sarvamSkills,
   ...whatsappSkills

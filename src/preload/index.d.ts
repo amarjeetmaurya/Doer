@@ -1,8 +1,8 @@
 import { ElectronAPI } from '@electron-toolkit/preload'
 import type { LanguagePreference, SupportedLanguageCode } from '../shared/languages'
-import type { ApprovalRequest, DoerEvent, DoerStatus } from '../shared/ipc'
+import type { ApprovalRequest, DoerEvent, DoerStatus, PreviewFrameResult } from '../shared/ipc'
 
-export type { ApprovalRequest, DoerEvent, DoerStatus }
+export type { ApprovalRequest, DoerEvent, DoerStatus, PreviewFrameResult }
 
 export interface DoerApi {
   getStatus: () => Promise<DoerStatus>
@@ -21,8 +21,18 @@ export interface DoerApi {
     languageCode?: SupportedLanguageCode | null
   ) => Promise<{ audioBase64: string }>
   respondApproval: (id: number, approved: boolean) => Promise<void>
+  toggleMainWindow: () => Promise<void>
+  openMainWindow: () => Promise<void>
+  getFloatingEnabled: () => Promise<boolean>
+  setFloatingEnabled: (enabled: boolean) => Promise<boolean>
+  setFloatingExpanded: (expanded: boolean) => Promise<void>
+  moveFloatingBy: (dx: number, dy: number) => Promise<void>
+  getPreviewFrame: () => Promise<PreviewFrameResult>
+  onFloatingEnabled: (callback: (enabled: boolean) => void) => () => void
   onEvent: (callback: (event: DoerEvent) => void) => () => void
   onApproval: (callback: (req: ApprovalRequest) => void) => () => void
+  onApprovalResolved: (callback: (id: number) => void) => () => void
+  onToggleVoice: (callback: () => void) => () => void
 }
 
 declare global {

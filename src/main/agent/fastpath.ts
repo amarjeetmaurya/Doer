@@ -329,17 +329,35 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
     return { kind: 'atspi_list_windows', label: 'fastpath:windows' }
   }
 
-  // 5. Launch simple known non-browser desktop apps.
+  // 5. Launch simple known non-browser desktop apps or direct web apps (0 tokens).
+  const WEB_APP_MAP: Record<string, { url: string; reply: string }> = {
+    'google drive': { url: 'https://drive.google.com/drive/home', reply: 'Google Drive open kar diya.' },
+    drive: { url: 'https://drive.google.com/drive/home', reply: 'Google Drive open kar diya.' },
+    gmail: { url: 'https://mail.google.com', reply: 'Gmail open kar diya.' },
+    github: { url: 'https://github.com', reply: 'GitHub open kar diya.' },
+    spotify: { url: 'https://open.spotify.com', reply: 'Spotify open kar diya.' },
+    'youtube music': { url: 'https://music.youtube.com', reply: 'YouTube Music open kar diya.' }
+  }
   const appMatch =
     norm.match(/^(?:open|launch|start)\s+(.+)$/) ??
     norm.match(/^(.+?)\s+(?:kholo|open\s+karo|chalu\s+karo)$/)
   if (appMatch?.[1]) {
-    const bin = APP_MAP[appMatch[1].trim()]
+    const key = appMatch[1].trim()
+    const webApp = WEB_APP_MAP[key]
+    if (webApp) {
+      return {
+        kind: 'browser_open',
+        target: webApp.url,
+        reply: webApp.reply,
+        label: `fastpath:web:${key.replace(/\s+/g, '-')}`
+      }
+    }
+    const bin = APP_MAP[key]
     if (bin) {
       return {
         kind: 'open_app',
         command: bin,
-        reply: `${appMatch[1].trim()} open kar diya hai.`,
+        reply: `${key} open kar diya hai.`,
         label: 'fastpath:app'
       }
     }

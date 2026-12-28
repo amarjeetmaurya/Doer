@@ -66,9 +66,13 @@ function buildSetGlowJs(state: GlowState, ttlMs: number): string {
             radial-gradient(ellipse 300px 240px at 0% 0%, rgba(var(--doer-rgb), 0.56), rgba(var(--doer-rgb), 0.14) 48%, transparent 74%),
             radial-gradient(ellipse 300px 240px at 100% 0%, rgba(var(--doer-rgb), 0.56), rgba(var(--doer-rgb), 0.14) 48%, transparent 74%),
             radial-gradient(ellipse 300px 240px at 0% 100%, rgba(var(--doer-rgb), 0.56), rgba(var(--doer-rgb), 0.14) 48%, transparent 74%),
-            radial-gradient(ellipse 300px 240px at 100% 100%, rgba(var(--doer-rgb), 0.56), rgba(var(--doer-rgb), 0.14) 48%, transparent 74%);
+            radial-gradient(ellipse 300px 240px at 100% 100%, rgba(var(--doer-rgb), 0.56), rgba(var(--doer-rgb), 0.14) 48%, transparent 74%),
+            linear-gradient(to right, rgba(var(--doer-rgb), 0.42), rgba(var(--doer-rgb), 0.12) 48px, transparent 130px),
+            linear-gradient(to left, rgba(var(--doer-rgb), 0.42), rgba(var(--doer-rgb), 0.12) 48px, transparent 130px);
           box-shadow:
-            inset 0 0 0 2px rgba(var(--doer-rgb), 0.36),
+            inset 0 0 0 2px rgba(var(--doer-rgb), 0.42),
+            inset 28px 0 42px -18px rgba(var(--doer-rgb), 0.34),
+            inset -28px 0 42px -18px rgba(var(--doer-rgb), 0.34),
             inset 0 0 32px rgba(var(--doer-rgb), 0.18);
         }
         .doer-glow[data-visible='1'] {

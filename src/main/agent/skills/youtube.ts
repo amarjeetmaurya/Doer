@@ -65,6 +65,8 @@ export function parseTimestampSeconds(raw: string, requireUnitOrColon = false): 
   return null
 }
 
+const YT_NAV_CLICK_ID = 999993
+
 export async function runYoutubePlayerControl(
   browser: BrowserDriver,
   action: YoutubePlayerAction,
@@ -80,35 +82,194 @@ export async function runYoutubePlayerControl(
     }
   }
 
+  if (action === 'next' || action === 'previous') {
+    const prepExpr = `(() => {
+      if (!/(^|\\.)youtube\\.com$/i.test(location.hostname)) return { status: 'not_youtube' };
+      const isMusic = /(^|\\.)music\\.youtube\\.com$/i.test(location.hostname);
+      const v = document.querySelector('video');
+      if (!v) return { status: 'no_video', isMusic };
+      document.querySelectorAll('[data-doer-id="${YT_NAV_CLICK_ID}"]').forEach((e) => e.removeAttribute('data-doer-id'));
+      const isNext = ${JSON.stringify(action)} === 'next';
+      const selectors = isMusic
+        ? isNext
+          ? [
+              'ytmusic-player-bar .next-button button',
+              'ytmusic-player-bar button[aria-label^="Next" i]',
+              'ytmusic-player-bar tp-yt-paper-icon-button.next-button',
+              'ytmusic-player-bar .next-button',
+              'ytmusic-player-bar #next-button',
+              '.next-button',
+              '.ytp-next-button'
+            ]
+          : [
+              'ytmusic-player-bar .previous-button button',
+              'ytmusic-player-bar button[aria-label^="Previous" i]',
+              'ytmusic-player-bar tp-yt-paper-icon-button.previous-button',
+              'ytmusic-player-bar .previous-button',
+              'ytmusic-player-bar #previous-button',
+              '.previous-button',
+              '.ytp-prev-button'
+            ]
+        : isNext
+          ? ['.ytp-next-button', 'a.ytp-next-button']
+          : ['.ytp-prev-button', 'a.ytp-prev-button'];
+      let btn = null;
+      let matchedSel = '';
+      for (const sel of selectors) {
+        const hit = Array.from(document.querySelectorAll(sel)).find((el) => {
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            cs.visibility !== 'hidden' &&
+            cs.display !== 'none' &&
+            !el.disabled &&
+            el.getAttribute('aria-disabled') !== 'true'
+          );
+        });
+        if (hit) {
+          btn = hit;
+          matchedSel = sel;
+          break;
+        }
+      }
+      if (!btn) return { status: 'no_button', isMusic, url: location.href };
+      btn.setAttribute('data-doer-id', '${YT_NAV_CLICK_ID}');
+      const nowPlayingTitle = (
+        document.querySelector('ytmusic-player-bar .title')?.textContent ||
+        document.querySelector('h1.ytd-watch-metadata')?.textContent ||
+        ''
+      ).replace(/\\s+/g, ' ').trim();
+      return {
+        status: 'ready',
+        isMusic,
+        matchedSel,
+        tag: btn.tagName,
+        aria: (btn.getAttribute('aria-label') || '').trim(),
+        adShowing: Boolean(document.querySelector('.ad-showing')),
+        beforeUrl: location.href,
+        beforeTitle: document.title,
+        beforeTrack: nowPlayingTitle,
+        beforeTime: Math.floor(v.currentTime || 0)
+      };
+    })()`
+
+    const prep = await browser
+      .evalInPage<{
+        status: 'ready' | 'not_youtube' | 'no_video' | 'no_button'
+        isMusic?: boolean
+        matchedSel?: string
+        tag?: string
+        aria?: string
+        adShowing?: boolean
+        beforeUrl?: string
+        beforeTitle?: string
+        beforeTrack?: string
+        beforeTime?: number
+      }>(prepExpr)
+      .catch(() => null)
+
+    const siteLabel = prep?.isMusic ? 'YouTube Music' : 'YouTube'
+    if (!prep || prep.status === 'not_youtube') {
+      return { status: 'not_youtube', result: { ok: false, message: 'Active tab is not YouTube.' } }
+    }
+    if (prep.status === 'no_video') {
+      return { status: 'no_video', result: { ok: false, message: `No ${siteLabel} player found on the active tab.` } }
+    }
+    if (prep.status === 'no_button') {
+      logLine('skill', `youtube_player_control NO_BUTTON action=${action} site=${siteLabel}`)
+      return { status: 'no_video', result: { ok: false, message: `Could not find the "${action}" button on ${siteLabel}.` } }
+    }
+
+    await browser.click(YT_NAV_CLICK_ID)
+
+    const readAfterExpr = `(() => {
+      const v = document.querySelector('video');
+      const track = (
+        document.querySelector('ytmusic-player-bar .title')?.textContent ||
+        document.querySelector('h1.ytd-watch-metadata')?.textContent ||
+        ''
+      ).replace(/\\s+/g, ' ').trim();
+      return {
+        url: location.href,
+        title: document.title,
+        track,
+        currentTime: v ? Math.floor(v.currentTime || 0) : 0
+      };
+    })()`
+
+    let after = {
+      url: prep.beforeUrl ?? '',
+      title: prep.beforeTitle ?? '',
+      track: prep.beforeTrack ?? '',
+      currentTime: prep.beforeTime ?? 0
+    }
+    let changed = false
+    const deadline = Date.now() + 2600
+    while (Date.now() < deadline) {
+      const cur = await browser.evalInPage<typeof after>(readAfterExpr).catch(() => null)
+      if (cur) {
+        after = cur
+        const urlChanged = Boolean(prep.beforeUrl && cur.url !== prep.beforeUrl)
+        const trackChanged = Boolean(cur.track && cur.track !== prep.beforeTrack)
+        const titleChanged = Boolean(cur.title && cur.title !== prep.beforeTitle)
+        const restarted =
+          action === 'previous' && (prep.beforeTime ?? 0) > 3 && cur.currentTime < 3
+        if (urlChanged || trackChanged || titleChanged || restarted) {
+          changed = true
+          break
+        }
+      }
+      await new Promise((r) => setTimeout(r, 300))
+    }
+
+    logLine(
+      'skill',
+      `youtube_player_control ${changed ? 'OK' : 'NO_CHANGE'} action=${action} site=${siteLabel} sel="${prep.matchedSel ?? ''}" tag=${prep.tag ?? ''} aria="${prep.aria ?? ''}" ad=${Boolean(prep.adShowing)} before="${prep.beforeTrack || prep.beforeTitle || ''}" after="${after.track || after.title || ''}" urlChanged=${after.url !== prep.beforeUrl}`
+    )
+
+    if (!changed) {
+      return {
+        status: 'ok',
+        result: {
+          ok: false,
+          message: `Clicked ${action === 'next' ? 'Next' : 'Previous'} on ${siteLabel}, but the track did not change${prep.adShowing ? ' (an ad is playing)' : ''}.`
+        }
+      }
+    }
+
+    const displayTrack = (after.track || '').slice(0, 60)
+    const suffix = displayTrack ? `: "${displayTrack}"` : ''
+    return {
+      status: 'ok',
+      result: {
+        ok: true,
+        message:
+          action === 'next'
+            ? `Skipped to the next track${suffix} on ${siteLabel}.`
+            : `Went to the previous track${suffix} on ${siteLabel}.`
+      }
+    }
+  }
+
   const seekSec = targetSeconds !== undefined ? Math.max(0, Math.floor(targetSeconds)) : 0
   const expr = `(async () => {
     if (!/(^|\\.)youtube\\.com$/i.test(location.hostname)) return { status: 'not_youtube' };
+    const isMusic = /(^|\\.)music\\.youtube\\.com$/i.test(location.hostname);
     const v = document.querySelector('video');
-    if (!v) return { status: 'no_video' };
+    if (!v) return { status: 'no_video', isMusic };
     const adShowing = Boolean(document.querySelector('.ad-showing'));
     const action = ${JSON.stringify(action)};
-    if (action === 'next' || action === 'previous') {
-      const sel =
-        action === 'next'
-          ? '.next-button, button[aria-label="Next" i], tp-yt-paper-icon-button[aria-label="Next" i], .ytp-next-button'
-          : '.previous-button, button[aria-label="Previous" i], tp-yt-paper-icon-button[aria-label="Previous" i], .ytp-prev-button';
-      const btn = Array.from(document.querySelectorAll(sel)).find((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && !el.disabled && el.getAttribute('aria-disabled') !== 'true';
-      });
-      if (!btn) return { status: 'no_button' };
-      btn.click();
-      return { status: 'ok', currentTime: 0, duration: null, paused: false, muted: v.muted };
-    }
     if (action === 'seek') {
-      if (adShowing) return { status: 'ad_playing' };
+      if (adShowing) return { status: 'ad_playing', isMusic };
       const dur = Number.isFinite(v.duration) && v.duration > 0 ? Math.floor(v.duration) : null;
       const target = dur !== null ? Math.min(${seekSec}, dur) : ${seekSec};
       v.currentTime = target;
       if (v.paused) {
         try { await v.play(); } catch {}
       }
-      return { status: 'ok', currentTime: Math.floor(v.currentTime), duration: dur, paused: v.paused, muted: v.muted };
+      return { status: 'ok', isMusic, currentTime: Math.floor(v.currentTime), duration: dur, paused: v.paused, muted: v.muted };
     }
     if (action === 'play') {
       if (v.paused) {
@@ -122,18 +283,21 @@ export async function runYoutubePlayerControl(
       v.muted = false;
     }
     const dur = Number.isFinite(v.duration) && v.duration > 0 ? Math.floor(v.duration) : null;
-    return { status: 'ok', currentTime: Math.floor(v.currentTime), duration: dur, paused: v.paused, muted: v.muted };
+    return { status: 'ok', isMusic, currentTime: Math.floor(v.currentTime), duration: dur, paused: v.paused, muted: v.muted };
   })()`
 
   const res = await browser
     .evalInPage<{
-      status: 'ok' | 'not_youtube' | 'no_video' | 'no_button' | 'ad_playing'
+      status: 'ok' | 'not_youtube' | 'no_video' | 'ad_playing'
+      isMusic?: boolean
       currentTime?: number
       duration?: number | null
       paused?: boolean
       muted?: boolean
     }>(expr)
     .catch(() => null)
+
+  const siteLabel = res?.isMusic ? 'YouTube Music' : 'YouTube'
 
   if (!res || res.status === 'not_youtube') {
     return {
@@ -144,27 +308,21 @@ export async function runYoutubePlayerControl(
   if (res.status === 'no_video') {
     return {
       status: 'no_video',
-      result: { ok: false, message: 'No YouTube video player found on the active tab.' }
-    }
-  }
-  if (res.status === 'no_button') {
-    return {
-      status: 'no_video',
-      result: { ok: false, message: `Could not find the "${action}" button on YouTube.` }
+      result: { ok: false, message: `No ${siteLabel} video player found on the active tab.` }
     }
   }
   if (res.status === 'ad_playing') {
     logLine('skill', `youtube_player_control AD_PLAYING action=${action}`)
     return {
       status: 'ad_playing',
-      result: { ok: false, message: 'A YouTube ad is playing right now — skip the ad first, then seek.' }
+      result: { ok: false, message: `A ${siteLabel} ad is playing right now — skip the ad first, then seek.` }
     }
   }
 
   const timeLabel = formatSeconds(res.currentTime ?? 0)
   logLine(
     'skill',
-    `youtube_player_control OK action=${action} time=${timeLabel} paused=${Boolean(res.paused)} muted=${Boolean(res.muted)}`
+    `youtube_player_control OK action=${action} site=${siteLabel} time=${timeLabel} paused=${Boolean(res.paused)} muted=${Boolean(res.muted)}`
   )
   if (action === 'seek') {
     return {
@@ -172,8 +330,8 @@ export async function runYoutubePlayerControl(
       result: {
         ok: true,
         message: res.paused
-          ? `Jumped to ${timeLabel} on YouTube (click Play if autoplay was blocked).`
-          : `Playing YouTube video from ${timeLabel}.`
+          ? `Jumped to ${timeLabel} on ${siteLabel} (click Play if autoplay was blocked).`
+          : `Playing ${siteLabel} from ${timeLabel}.`
       }
     }
   }
@@ -183,23 +341,17 @@ export async function runYoutubePlayerControl(
       result: {
         ok: true,
         message: res.paused
-          ? `Could not auto-resume YouTube at ${timeLabel} (click Play directly).`
-          : `YouTube video playing from ${timeLabel}.`
+          ? `Could not auto-resume ${siteLabel} at ${timeLabel} (click Play directly).`
+          : `${siteLabel} playing from ${timeLabel}.`
       }
     }
   }
   if (action === 'pause') {
-    return { status: 'ok', result: { ok: true, message: `YouTube video paused at ${timeLabel}.` } }
-  }
-  if (action === 'next') {
-    return { status: 'ok', result: { ok: true, message: 'Skipped to the next track on YouTube.' } }
-  }
-  if (action === 'previous') {
-    return { status: 'ok', result: { ok: true, message: 'Went to the previous track on YouTube.' } }
+    return { status: 'ok', result: { ok: true, message: `${siteLabel} paused at ${timeLabel}.` } }
   }
   return {
     status: 'ok',
-    result: { ok: true, message: action === 'mute' ? 'YouTube video muted.' : 'YouTube video unmuted.' }
+    result: { ok: true, message: action === 'mute' ? `${siteLabel} muted.` : `${siteLabel} unmuted.` }
   }
 }
 

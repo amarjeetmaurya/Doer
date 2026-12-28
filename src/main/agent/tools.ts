@@ -6,6 +6,7 @@ import { isSafeBrowserTarget, type BrowserDriver } from '../browser/snapshot'
 import type { AtspiClient } from '../desktop/atspi'
 import { checkClickAction, checkShellCommand } from '../core/safety'
 import { listSkillSummaries, runSkill } from './skills'
+import { isValidDriveFileId } from './skills/gdrive'
 
 const execAsync = promisify(execCb)
 
@@ -102,6 +103,17 @@ export const TOOLS: ToolDefinition[] = [
         type: 'object',
         properties: { tab_id: { type: 'number' } },
         required: ['tab_id']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_close_tab',
+      description: 'Close a browser tab by tab_id (from browser_list_tabs), or the active tab if omitted.',
+      parameters: {
+        type: 'object',
+        properties: { tab_id: { type: 'number' } }
       }
     }
   },
@@ -301,12 +313,29 @@ function checkFakeYoutubeUrl(target: string): string | null {
   }
 }
 
+function checkFakeDriveUrl(target: string): string | null {
+  try {
+    const u = new URL(target.startsWith('http') ? target : `https://${target}`)
+    const isDrive = /(^|\.)drive\.google\.com$/i.test(u.hostname)
+    const isDocs = /(^|\.)docs\.google\.com$/i.test(u.hostname)
+    if (!isDrive && !isDocs) return null
+    const m = u.pathname.match(/^\/(?:file|document|spreadsheets|presentation)\/d\/([^/]+)/i)
+    if (!m?.[1]) return null
+    const id = decodeURIComponent(m[1])
+    const looksLikeSlug = (id.match(/-/g) ?? []).length >= 3 && /^[a-z0-9-]+$/.test(id)
+    if (isValidDriveFileId(id) && !looksLikeSlug) return null
+    return `ERROR: Invalid Google Drive/Docs ID "${id}" in "${target}". Never guess /d/<name> URLs — call run_skill("gdrive_open_file", { query: "${id}" }) instead.`
+  } catch {
+    return null
+  }
+}
+
 export async function executeTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<string> {
   const b = ctx.activeBrowser
   switch (name) {
     case 'browser_open': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target)
+      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.open(target)
       const prev = ctx.getLastUrl()
@@ -318,7 +347,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'browser_new_tab': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target)
+      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.newTab(target)
       ctx.setLastUrl(snap.url)
@@ -336,6 +365,11 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       const snap = await b.switchTab(tab_id)
       ctx.setLastUrl(snap.url)
       return `SWITCHED TO TAB [${tab_id}]: ${snap.url}\n${b.formatSnapshot(snap)}`
+    }
+    case 'browser_close_tab': {
+      const parsed = TabIdSchema.partial().parse(rawArgs)
+      const res = await b.closeTab(parsed.tab_id)
+      return `CLOSED TAB [${res.closedId}].`
     }
     case 'browser_press_key': {
       const { key } = KeySchema.parse(rawArgs)
@@ -385,8 +419,20 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       const snap = await b.click(element_id)
       ctx.setLastUrl(snap.url)
       const clickedLabel = meta?.label ? ` "${meta.label.slice(0, 80)}"` : ''
-      const navNote = prevUrl && prevUrl !== snap.url ? ` (navigated to ${snap.url})` : ''
-      return `CLICKED [${element_id}]${clickedLabel}${navNote}\n${b.formatSnapshot(snap)}`
+      const navigated = Boolean(prevUrl && prevUrl !== snap.url)
+      const navNote = navigated ? ` (navigated to ${snap.url})` : ''
+      let preview = ''
+      if (navigated) {
+        const snippet = await b
+          .evalInPage<string>(`(() => {
+            const root = document.querySelector('main, [role="main"]') || document.body;
+            if (!root) return '';
+            return String(root.innerText || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 400);
+          })()`)
+          .catch(() => '')
+        if (snippet) preview = `\nVisible text preview:\n${snippet}`
+      }
+      return `CLICKED [${element_id}]${clickedLabel}${navNote}${preview}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_type': {
       const { element_id, text, press_enter } = BrowserTypeSchema.parse(rawArgs)
@@ -401,12 +447,22 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       const { action } = HistorySchema.parse(rawArgs)
       const snap = await b.history(action)
       ctx.setLastUrl(snap.url)
+      if (snap.url.toLowerCase().includes('drive.google.com/drive/')) {
+        return `HISTORY ${action.toUpperCase()}: ${snap.url}\n(On Google Drive, use run_skill: gdrive_open_file or gdrive_list_files — do NOT click raw "me" cells or Download.)`
+      }
       return `HISTORY ${action.toUpperCase()}: ${snap.url}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_scroll': {
       const { direction } = BrowserScrollSchema.parse(rawArgs)
-      const snap = await b.scroll(direction ?? 'down')
+      const dir = direction ?? 'down'
+      const snap = await b.scroll(dir)
       ctx.setLastUrl(snap.url)
+      if (dir === 'up' && snap.scrollY <= 0) {
+        return `AT_TOP: Already at the top of the page (Scroll: 0/${snap.scrollMax}). Do NOT scroll up again — call finish now.\n${b.formatSnapshot(snap)}`
+      }
+      if (dir === 'down' && snap.scrollMax > 0 && snap.scrollY >= snap.scrollMax - 2) {
+        return `AT_BOTTOM: Already at the bottom of the page (Scroll: ${snap.scrollY}/${snap.scrollMax}). Do NOT scroll down again — call finish now.\n${b.formatSnapshot(snap)}`
+      }
       return b.formatSnapshot(snap)
     }
     case 'atspi_list_windows': {

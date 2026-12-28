@@ -185,6 +185,33 @@ async function handle(msg) {
       return { tabId: tab.id, title: tab.title, url: tab.url };
     }
 
+    case 'closeTab': {
+      const targetId = msg.tabId !== undefined ? Number(msg.tabId) : (await activeTab()).id;
+      await chrome.tabs.remove(targetId);
+      await new Promise((r) => setTimeout(r, 200));
+      return { closedId: targetId };
+    }
+
+    case 'screenshot': {
+      const t = msg.tabId !== undefined ? await chrome.tabs.get(Number(msg.tabId)) : await activeTab();
+      if (!t || !t.id) throw new Error('No active browser tab found.');
+      const url = t.url || '';
+      if (/^(?:chrome|brave|edge|about|chrome-extension):/i.test(url)) {
+        return { data: '', url, title: t.title || '' };
+      }
+      const res = await cdp(t.id, 'Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: Math.max(20, Math.min(90, Number(msg.quality) || 55)),
+        fromSurface: true,
+        captureBeyondViewport: false
+      });
+      return {
+        data: res?.data || '',
+        url,
+        title: t.title || ''
+      };
+    }
+
     case 'eval': {
       const tabId = msg.tabId !== undefined ? Number(msg.tabId) : (await activeTab()).id;
       return await evalInTab(tabId, msg.expression);

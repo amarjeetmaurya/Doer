@@ -4,7 +4,7 @@ export const RISKY_COMMAND_RE =
   /(?:;|&&|\|\||`|\$\(|>>?|\b(?:rm|rmdir|shred|dd|mkfs|fdisk|parted|wipefs|sudo|su|doas|shutdown|reboot|poweroff|systemctl\s+(?:stop|disable|mask|restart|enable)|kill|pkill|killall|chmod|chown|mv|truncate|crontab|pacman\s+-R|yay\s+-R|paru\s+-R|pip\s+uninstall|npm\s+(?:un)?install\s+-g|pnpm\s+(?:add|remove)\s+-g|git\s+(?:push|reset\s+--hard|clean)|curl|wget|nc|ncat|socat|eval|mktemp|python3?|perl|ruby|node\s+-e|(?:ba|z|fi)?sh\s+-c)\b)/i
 
 export const SECRET_PATH_RE =
-  /(?:(^|[\\/])(\.env(\..*)?|\.ssh|id_rsa|id_ed25519|\.aws|\.gnupg|\.netrc|\.npmrc|\.bash_history|fish_history|credentials\.json|secrets?\.|Login Data|Cookies)|\.(?:pem|key)\b)/i
+  /(?:(^|[\s\\/'"=])(\.env(\..*)?|\.ssh|id_rsa|id_ed25519|\.aws|\.gnupg|\.netrc|\.npmrc|\.bash_history|fish_history|credentials\.json|secrets?\.|Login Data|Cookies)|\.(?:pem|key)\b)/i
 
 export const IRREVERSIBLE_LABEL_RE =
   /\b(send|submit|post|publish|pay|buy|purchase|order|book|checkout|delete|remove|trash|unsubscribe|confirm)\b/i

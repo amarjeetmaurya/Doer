@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type { LanguagePreference, SupportedLanguageCode } from '../shared/languages'
-import type { ApprovalRequest, DoerEvent, DoerStatus } from '../shared/ipc'
+import type { ApprovalRequest, DoerEvent, DoerStatus, PreviewFrameResult } from '../shared/ipc'
 
-export type { ApprovalRequest, DoerEvent, DoerStatus }
+export type { ApprovalRequest, DoerEvent, DoerStatus, PreviewFrameResult }
 
 const doer = {
   getStatus: (): Promise<DoerStatus> =>
@@ -27,6 +27,21 @@ const doer = {
     ipcRenderer.invoke('doer:tts', text, languageCode),
   respondApproval: (id: number, approved: boolean): Promise<void> =>
     ipcRenderer.invoke('doer:approval-response', id, approved),
+  toggleMainWindow: (): Promise<void> => ipcRenderer.invoke('doer:toggle-main'),
+  openMainWindow: (): Promise<void> => ipcRenderer.invoke('doer:open-main'),
+  getFloatingEnabled: (): Promise<boolean> => ipcRenderer.invoke('doer:get-floating-enabled'),
+  setFloatingEnabled: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('doer:set-floating-enabled', enabled),
+  setFloatingExpanded: (expanded: boolean): Promise<void> =>
+    ipcRenderer.invoke('doer:floating-expand', expanded),
+  moveFloatingBy: (dx: number, dy: number): Promise<void> =>
+    ipcRenderer.invoke('doer:floating-move', dx, dy),
+  getPreviewFrame: (): Promise<PreviewFrameResult> => ipcRenderer.invoke('doer:preview-frame'),
+  onFloatingEnabled: (callback: (enabled: boolean) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, enabled: boolean): void => callback(enabled)
+    ipcRenderer.on('doer:floating-enabled', listener)
+    return () => ipcRenderer.removeListener('doer:floating-enabled', listener)
+  },
   onEvent: (callback: (event: DoerEvent) => void): (() => void) => {
     const listener = (_e: Electron.IpcRendererEvent, data: DoerEvent): void => callback(data)
     ipcRenderer.on('doer:event', listener)
@@ -36,6 +51,16 @@ const doer = {
     const listener = (_e: Electron.IpcRendererEvent, data: ApprovalRequest): void => callback(data)
     ipcRenderer.on('doer:approval', listener)
     return () => ipcRenderer.removeListener('doer:approval', listener)
+  },
+  onApprovalResolved: (callback: (id: number) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, id: number): void => callback(id)
+    ipcRenderer.on('doer:approval-resolved', listener)
+    return () => ipcRenderer.removeListener('doer:approval-resolved', listener)
+  },
+  onToggleVoice: (callback: () => void): (() => void) => {
+    const listener = (): void => callback()
+    ipcRenderer.on('doer:toggle-voice', listener)
+    return () => ipcRenderer.removeListener('doer:toggle-voice', listener)
   }
 }
 

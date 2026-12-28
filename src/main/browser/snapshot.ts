@@ -165,6 +165,7 @@ export interface BrowserDriver {
   newTab(target: string): Promise<BrowserSnapshot>
   listTabs(): Promise<{ active: number; tabs: BrowserTabInfo[] }>
   switchTab(tabId: number): Promise<BrowserSnapshot>
+  closeTab(tabId?: number): Promise<{ closedId: number }>
   snapshot(): Promise<BrowserSnapshot>
   readText(): Promise<string>
   evalInPage<T = unknown>(expression: string): Promise<T>

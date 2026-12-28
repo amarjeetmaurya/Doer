@@ -49,7 +49,7 @@ const SNAPSHOT_TOOLS = new Set([
   'atspi_get_tree'
 ])
 
-function isSnapshotToolContent(content: string | null | undefined): boolean {
+export function isSnapshotToolContent(content: string | null | undefined): boolean {
   if (!content) return false
   if (/^(?:ALREADY_CLICKED|ALREADY_SENT|ERROR|CANCELLED|BLOCKED|SKIPPED):/i.test(content)) {
     return false
@@ -62,7 +62,7 @@ function isSnapshotToolContent(content: string | null | undefined): boolean {
   )
 }
 
-function pruneOldSnapshots(messages: ChatMessage[]): ChatMessage[] {
+export function pruneOldSnapshots(messages: ChatMessage[]): ChatMessage[] {
   let latestSnapshotIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -175,8 +175,11 @@ export class DoerAgent {
   private formatRecentHistory(): string {
     if (this.recentHistory.length === 0) return ''
     const lines = this.recentHistory.map((t) => `- User: ${t.user} -> Doer: ${t.assistant}`)
-    return `[Recent conversation context]\n${lines.join('\n')}\n\n`
+    const urlLine = this.lastTaskUrl ? `\n- Last task URL: ${this.lastTaskUrl}` : ''
+    return `[Recent conversation context]\n${lines.join('\n')}${urlLine}\n\n`
   }
+
+  private lastTaskUrl = ''
 
   private get activeBrowser(): BrowserController | ChromeBridge {
     return this.bridge.isConnected() ? this.bridge : this.browser
@@ -215,6 +218,8 @@ export class DoerAgent {
 
     let lastOpenedUrl = ''
     const clickCounts = new Map<string, number>()
+    const visitedUrlCounts = new Map<string, number>()
+    const readUrls = new Set<string>()
     const sentTypes = new Set<string>()
     let singleSafeAction:
       | { tool: 'browser_open'; target: string }
@@ -529,6 +534,7 @@ export class DoerAgent {
         const isDiscord = lowerUrl.includes('discord.com')
         const isWhatsapp = lowerUrl.includes('web.whatsapp.com')
         const isSpotify = lowerUrl.includes('open.spotify.com')
+        const isGdrive = lowerUrl.includes('drive.google.com')
         if (isDiscord) {
           // On Discord, skip dumping 80 noisy DOM IDs so chat requests reliably use our
           // deterministic, approval-gated discord_* skills; non-chat requests can still call browser_snapshot.
@@ -540,6 +546,9 @@ export class DoerAgent {
         } else if (isSpotify) {
           initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Spotify, use run_skill: media_play or media_control with platform: "spotify" — do NOT click random play buttons blindly or claim a song is playing without verified playback state.)\n\n`
           logLine('context', `SPOTIFY_SLIM url=${snap.url}`)
+        } else if (isGdrive) {
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Google Drive, use run_skill: gdrive_list_files or gdrive_open_file — single-clicking rows only selects them, never guess /file/d/<filename> URLs, and do NOT click More actions/Download to open a file.)\n\n`
+          logLine('context', `GDRIVE_SLIM url=${snap.url}`)
         } else {
           const formatted = this.bridge.formatSnapshot(snap).slice(0, MAX_OUTPUT_CHARS)
           initialContext = `[Current active browser tab]\n${formatted}\n\n`
@@ -686,6 +695,7 @@ export class DoerAgent {
             await this.glow.clear(this.activeBrowser)
           }
 
+          const prevClickUrl = name === 'browser_click' ? lastOpenedUrl : ''
           let output: string
           try {
             output = await executeTool(name, args, {
@@ -696,12 +706,26 @@ export class DoerAgent {
               getLastUrl: () => lastOpenedUrl,
               setLastUrl: (u) => {
                 lastOpenedUrl = u
+                if (/^https?:\/\//i.test(u)) this.lastTaskUrl = u
               }
             })
           } catch (err) {
             output = `ERROR: ${err instanceof Error ? err.message : String(err)}`
           }
 
+          if (name === 'browser_read_text' && lastOpenedUrl) {
+            readUrls.add(lastOpenedUrl)
+          }
+          if (name === 'browser_click' && lastOpenedUrl && lastOpenedUrl !== prevClickUrl) {
+            const vCount = (visitedUrlCounts.get(lastOpenedUrl) ?? 0) + 1
+            visitedUrlCounts.set(lastOpenedUrl, vCount)
+            if (vCount >= 2 && !readUrls.has(lastOpenedUrl)) {
+              const hint = `\nGUARD: You have already navigated to ${lastOpenedUrl} ${vCount} times in this run without calling browser_read_text. Read the page text or summarize what you have instead of looping.`
+              logLine('guard', `URL_CYCLE url=${lastOpenedUrl} count=${vCount}`)
+              onEvent?.({ type: 'status', text: `↳ guard: url cycle detected (${lastOpenedUrl})` })
+              output = `${output}${hint}`
+            }
+          }
           if (
             usedBrowser &&
             (name === 'browser_open' ||

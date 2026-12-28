@@ -24,8 +24,9 @@ __pycache__/
 .doer-cache.json
 logs/
 
-# Build caches
+# Build & test caches
 *.tsbuildinfo
+.test-dist/
 
 # Local planning notes (keep off remote for now)
 AGENTS.md

@@ -171,6 +171,10 @@ export class ChromeBridge implements BrowserDriver {
     return this.snapshot()
   }
 
+  async closeTab(tabId?: number): Promise<{ closedId: number }> {
+    return await this.call('closeTab', tabId !== undefined ? { tabId } : {})
+  }
+
   async snapshot(): Promise<BrowserSnapshot> {
     const snap = await this.call<BrowserSnapshot>('eval', { expression: SNAPSHOT_JS })
     if (!snap || typeof snap.url !== 'string') {
@@ -186,6 +190,25 @@ export class ChromeBridge implements BrowserDriver {
 
   async evalInPage<T = unknown>(expression: string, tabId?: number): Promise<T> {
     return await this.call<T>('eval', tabId !== undefined ? { expression, tabId } : { expression })
+  }
+
+  async captureScreenshot(
+    tabId?: number,
+    quality = 55
+  ): Promise<{ dataUrl: string; url: string; title: string }> {
+    const params: Record<string, unknown> = { quality }
+    if (tabId !== undefined) params.tabId = tabId
+    const res = await this.call<{ data?: string; url?: string; title?: string }>(
+      'screenshot',
+      params,
+      2500
+    )
+    const b64 = String(res?.data ?? '')
+    return {
+      dataUrl: b64 ? `data:image/jpeg;base64,${b64}` : '',
+      url: String(res?.url ?? ''),
+      title: String(res?.title ?? '')
+    }
   }
 
   async click(elementId: number): Promise<BrowserSnapshot> {

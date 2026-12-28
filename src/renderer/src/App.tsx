@@ -157,6 +157,31 @@ function App(): React.JSX.Element {
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [approval, setApproval] = useState<ApprovalState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [floatingEnabled, setFloatingEnabled] = useState(true)
+  const [feedView, setFeedView] = useState<'logs' | 'preview'>('logs')
+  const [previewFrame, setPreviewFrame] = useState<{
+    dataUrl: string
+    url: string
+    title: string
+  } | null>(null)
+  const [previewError, setPreviewError] = useState<string>('')
+  const [previewStale, setPreviewStale] = useState<boolean>(false)
+  const [previewZoom, setPreviewZoom] = useState<number>(1)
+  const [previewPan, setPreviewPan] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 })
+  const previewDragRef = useRef<{
+    active: boolean
+    startX: number
+    startY: number
+    startPanX: number
+    startPanY: number
+  }>({ active: false, startX: 0, startY: 0, startPanX: 0.5, startPanY: 0.5 })
+  const previewStageRef = useRef<HTMLDivElement | null>(null)
+  const clamp01 = (v: number): number => Math.max(0, Math.min(1, v))
+  const setZoomClamped = (next: number): void => {
+    const z = Math.max(1, Math.min(4, Number(next.toFixed(2))))
+    setPreviewZoom(z)
+    if (z <= 1) setPreviewPan({ x: 0.5, y: 0.5 })
+  }
   const [langMenuOpen, setLangMenuOpen] = useState(false)
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme)
   const [language, setLanguage] = useState<LanguagePreference>(readStoredLanguage)
@@ -341,12 +366,76 @@ function App(): React.JSX.Element {
       void speakText(`${req.title} Please approve or deny.`)
     })
 
+    const offApprovalResolved = window.api.doer.onApprovalResolved((id) => {
+      setApproval((cur) => (cur?.id === id ? null : cur))
+    })
+
+    const offFloatingEnabled = window.api.doer.onFloatingEnabled((enabled) => {
+      setFloatingEnabled(enabled)
+    })
+
+    void window.api.doer.getFloatingEnabled().then((enabled) => {
+      setFloatingEnabled(enabled)
+    })
+
     return () => {
       offEvent()
       offApproval()
+      offApprovalResolved()
+      offFloatingEnabled()
       stopAudio()
     }
   }, [speakText, stopAudio])
+
+  useEffect(() => {
+    if (feedView !== 'preview') {
+      // Immediately release the in-memory JPEG frame when leaving Preview.
+      setPreviewFrame(null)
+      setPreviewError('')
+      setPreviewStale(false)
+      setPreviewZoom(1)
+      setPreviewPan({ x: 0.5, y: 0.5 })
+      return
+    }
+    let cancelled = false
+    let inFlight = false
+    const poll = async (): Promise<void> => {
+      if (cancelled || inFlight) return
+      inFlight = true
+      try {
+        const res = await window.api.doer.getPreviewFrame()
+        if (cancelled) return
+        if (res.ok && res.dataUrl) {
+          setPreviewFrame({
+            dataUrl: res.dataUrl,
+            url: res.url ?? '',
+            title: res.title ?? ''
+          })
+          setPreviewError('')
+          setPreviewStale(false)
+        } else {
+          setPreviewError(res.reason || 'Preview unavailable.')
+          setPreviewStale(true)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPreviewError(err instanceof Error ? err.message : String(err))
+          setPreviewStale(true)
+        }
+      } finally {
+        inFlight = false
+      }
+    }
+    void poll()
+    const timer = window.setInterval(() => {
+      void poll()
+    }, 900)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+      setPreviewFrame(null)
+    }
+  }, [feedView])
 
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
@@ -548,8 +637,25 @@ function App(): React.JSX.Element {
                     ))}
                   </div>
                 </div>
-                <div className="doer-settings-note">
-                  More preferences coming soon.
+                <div className="doer-setting-row">
+                  <div className="doer-setting-copy">
+                    <div className="doer-settings-label">Floating mic pill</div>
+                    <div className="doer-setting-hint">Stay on top across workspaces</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={floatingEnabled}
+                    aria-label="Toggle floating mic pill"
+                    className={`doer-switch ${floatingEnabled ? 'doer-switch--on' : ''}`}
+                    onClick={() => {
+                      const next = !floatingEnabled
+                      setFloatingEnabled(next)
+                      void window.api.doer.setFloatingEnabled(next)
+                    }}
+                  >
+                    <span className="doer-switch-thumb" />
+                  </button>
                 </div>
               </div>
             )}
@@ -648,48 +754,222 @@ function App(): React.JSX.Element {
         </div>
       )}
 
-      <div className="doer-feed">
-        {logs.length === 0 && (
-          <div className="doer-empty">
-            <div className="doer-empty-title">Ready when you are.</div>
-            <div className="doer-empty-copy">
-              Tap the mic to speak in Hindi, English, or Hinglish — or try a command below.
-            </div>
-            <div className="doer-empty-chips">
-              {QUICK_EXAMPLES.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  className="doer-example-chip"
-                  disabled={running || recording || transcribing}
-                  onClick={() => setInput(example)}
-                >
-                  {example}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="doer-view-bar">
+        <div className="doer-view-tabs" role="tablist" aria-label="Workspace view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={feedView === 'logs'}
+            className={`doer-view-tab ${feedView === 'logs' ? 'doer-view-tab--active' : ''}`}
+            onClick={() => setFeedView('logs')}
+          >
+            Logs
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={feedView === 'preview'}
+            className={`doer-view-tab ${feedView === 'preview' ? 'doer-view-tab--active' : ''}`}
+            onClick={() => setFeedView('preview')}
+          >
+            Preview
+          </button>
+        </div>
+        {feedView === 'preview' && (
+          <span className="doer-preview-live">
+            <span className="doer-preview-dot" aria-hidden="true" />
+            Live · ~3 FPS · RAM only
+          </span>
         )}
-
-        {logs.map((item) => (
-          <div key={item.id} className={`doer-log doer-log--${item.kind}`}>
-            <span className="doer-log-rail" aria-hidden="true">
-              {item.kind === 'user' ? (
-                '›'
-              ) : item.kind === 'result' ? (
-                '✓'
-              ) : (
-                <span className="doer-log-dot" />
-              )}
-            </span>
-            <div className="doer-log-content">
-              <div className="doer-log-text">{item.text}</div>
-              {item.meta && <div className="doer-log-meta">{item.meta}</div>}
-            </div>
-          </div>
-        ))}
-        <div ref={logEndRef} />
       </div>
+
+      {feedView === 'preview' ? (
+        <div className="doer-preview-pane">
+          {previewFrame ? (
+            <>
+              <div
+                ref={previewStageRef}
+                className={`doer-preview-stage ${previewZoom > 1 ? 'doer-preview-stage--zoomed' : ''}`}
+                onWheel={(e) => {
+                  e.preventDefault()
+                  const delta = e.deltaY < 0 ? 0.25 : -0.25
+                  setZoomClamped(previewZoom + delta)
+                }}
+                onDoubleClick={() => {
+                  setZoomClamped(previewZoom > 1 ? 1 : 2)
+                }}
+                onPointerDown={(e) => {
+                  if (previewZoom <= 1) return
+                  if ((e.target as HTMLElement).closest('.doer-preview-hud')) return
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                  previewDragRef.current = {
+                    active: true,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    startPanX: previewPan.x,
+                    startPanY: previewPan.y
+                  }
+                }}
+                onPointerMove={(e) => {
+                  const d = previewDragRef.current
+                  if (!d.active || !previewStageRef.current) return
+                  const rect = previewStageRef.current.getBoundingClientRect()
+                  const dx = (e.clientX - d.startX) / (rect.width * previewZoom)
+                  const dy = (e.clientY - d.startY) / (rect.height * previewZoom)
+                  setPreviewPan({
+                    x: clamp01(d.startPanX - dx),
+                    y: clamp01(d.startPanY - dy)
+                  })
+                }}
+                onPointerUp={() => {
+                  previewDragRef.current.active = false
+                }}
+                onPointerCancel={() => {
+                  previewDragRef.current.active = false
+                }}
+              >
+                <img
+                  className="doer-preview-img"
+                  src={previewFrame.dataUrl}
+                  alt={previewFrame.title || 'Live browser preview'}
+                  draggable={false}
+                  style={{
+                    transform: `scale(${previewZoom})`,
+                    transformOrigin: `${previewPan.x * 100}% ${previewPan.y * 100}%`
+                  }}
+                />
+
+                {previewStale && (
+                  <div className="doer-preview-stale">
+                    Browser hidden on another workspace — switch to it to refresh
+                  </div>
+                )}
+
+                <div className="doer-preview-hud">
+                  {previewZoom > 1 && (
+                    <div
+                      className="doer-preview-minimap"
+                      onPointerDown={(e) => {
+                        e.stopPropagation()
+                        const r = e.currentTarget.getBoundingClientRect()
+                        setPreviewPan({
+                          x: clamp01((e.clientX - r.left) / r.width),
+                          y: clamp01((e.clientY - r.top) / r.height)
+                        })
+                      }}
+                    >
+                      <img src={previewFrame.dataUrl} alt="" draggable={false} />
+                      <div
+                        className="doer-preview-minimap-box"
+                        style={{
+                          width: `${100 / previewZoom}%`,
+                          height: `${100 / previewZoom}%`,
+                          left: `${Math.max(0, Math.min(100 - 100 / previewZoom, previewPan.x * 100 - 50 / previewZoom))}%`,
+                          top: `${Math.max(0, Math.min(100 - 100 / previewZoom, previewPan.y * 100 - 50 / previewZoom))}%`
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div className="doer-zoom-bar">
+                    {previewZoom > 1 && (
+                      <>
+                        <button
+                          type="button"
+                          className="doer-zoom-btn"
+                          title="Zoom out"
+                          aria-label="Zoom out"
+                          onClick={() => setZoomClamped(previewZoom - 0.5)}
+                        >
+                          −
+                        </button>
+                        <input
+                          type="range"
+                          className="doer-zoom-slider"
+                          min={1}
+                          max={4}
+                          step={0.1}
+                          value={previewZoom}
+                          aria-label="Preview zoom level"
+                          onChange={(e) => setZoomClamped(Number(e.target.value))}
+                        />
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="doer-zoom-btn"
+                      title={previewZoom >= 4 ? 'Reset zoom' : 'Zoom in'}
+                      aria-label={previewZoom >= 4 ? 'Reset zoom' : 'Zoom in'}
+                      onClick={() =>
+                        setZoomClamped(previewZoom >= 4 ? 1 : previewZoom + 0.5)
+                      }
+                    >
+                      {previewZoom >= 4 ? '1×' : '+'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div className="doer-preview-bar">
+                <span className="doer-preview-url">
+                  {previewFrame.title || previewFrame.url || 'Active tab'}
+                </span>
+                {logs.length > 0 && (
+                  <span className="doer-preview-status">
+                    {logs[logs.length - 1].text.replace(/\s+/g, ' ').slice(0, 64)}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="doer-preview-empty">
+              {previewError || 'Connecting to Doer Bridge preview…'}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="doer-feed">
+          {logs.length === 0 && (
+            <div className="doer-empty">
+              <div className="doer-empty-title">Ready when you are.</div>
+              <div className="doer-empty-copy">
+                Tap the mic to speak in Hindi, English, or Hinglish — or try a command below.
+              </div>
+              <div className="doer-empty-chips">
+                {QUICK_EXAMPLES.map((example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    className="doer-example-chip"
+                    disabled={running || recording || transcribing}
+                    onClick={() => setInput(example)}
+                  >
+                    {example}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {logs.map((item) => (
+            <div key={item.id} className={`doer-log doer-log--${item.kind}`}>
+              <span className="doer-log-rail" aria-hidden="true">
+                {item.kind === 'user' ? (
+                  '›'
+                ) : item.kind === 'result' ? (
+                  '✓'
+                ) : (
+                  <span className="doer-log-dot" />
+                )}
+              </span>
+              <div className="doer-log-content">
+                <div className="doer-log-text">{item.text}</div>
+                {item.meta && <div className="doer-log-meta">{item.meta}</div>}
+              </div>
+            </div>
+          ))}
+          <div ref={logEndRef} />
+        </div>
+      )}
 
       <footer className="doer-footer-hint">
         <span>{running ? 'Running task…' : 'Local-first · Approval guarded'}</span>

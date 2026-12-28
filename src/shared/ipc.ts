@@ -24,3 +24,15 @@ export interface DoerStatus {
   sessionCalls: number
   sessionTokens: number
 }
+
+export interface FloatingBoundsState {
+  expanded: boolean
+}
+
+export interface PreviewFrameResult {
+  ok: boolean
+  dataUrl?: string
+  url?: string
+  title?: string
+  reason?: string
+}

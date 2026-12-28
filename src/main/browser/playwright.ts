@@ -76,6 +76,18 @@ export class BrowserController implements BrowserDriver {
     return this.snapshot()
   }
 
+  async closeTab(tabId?: number): Promise<{ closedId: number }> {
+    const page = await this.ensurePage()
+    const pages = this.context?.pages() ?? [page]
+    const targetIdx = tabId !== undefined ? tabId : Math.max(0, pages.indexOf(page))
+    const target = pages[targetIdx]
+    if (!target) throw new Error(`Tab [${targetIdx}] not found.`)
+    await target.close()
+    const remaining = this.context?.pages() ?? []
+    this.page = remaining.length > 0 ? remaining[remaining.length - 1] : null
+    return { closedId: targetIdx }
+  }
+
   async snapshot(): Promise<BrowserSnapshot> {
     const page = await this.ensurePage()
     for (let attempt = 0; attempt < 2; attempt++) {

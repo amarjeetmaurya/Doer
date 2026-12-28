@@ -99,6 +99,35 @@ function findTextChannel(items: string[], channel: string): ElementMatch | null 
   return findElementIdByText(channelOnly, channel, 'link', true)
 }
 
+const READ_CHAT_MESSAGES_JS = `(() => {
+  const container =
+    document.querySelector('ol[data-list-id="chat-messages"]') ||
+    document.querySelector('[data-list-id="chat-messages"]') ||
+    document.querySelector('[role="log"]');
+  if (!container) return '';
+  const items = Array.from(container.querySelectorAll('li[id^="chat-messages-"], li'));
+  const lines = [];
+  for (const el of items) {
+    const t = (el.innerText || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim();
+    if (!t || t.length < 2) continue;
+    lines.push(t);
+  }
+  const recent = lines.slice(-15);
+  return recent.join('\\n---\\n');
+})()`
+
+async function readDiscordMessages(browser: BrowserDriver, maxChars = 1600): Promise<string> {
+  try {
+    const scoped = await browser.evalInPage<string>(READ_CHAT_MESSAGES_JS)
+    const cleaned = (scoped ?? '').trim()
+    if (cleaned) return cleaned.slice(-maxChars).trim()
+  } catch {
+    // Fall back to readText below (e.g. mocks or unexpected DOM).
+  }
+  const text = await browser.readText()
+  return text.slice(-Math.min(maxChars, 1400)).trim()
+}
+
 export const discordSkills: Record<string, SkillDefinition> = {
   discord_send_dm: {
     name: 'discord_send_dm',
@@ -192,15 +221,12 @@ export const discordSkills: Record<string, SkillDefinition> = {
 
       await ensureSiteTab(ctx.browser, 'discord.com', 'https://discord.com/channels/@me')
 
-      // 1. Wait for Discord to load and select the server icon if not already inside that channel.
+      // 1. Always resolve the requested server icon first — never assume an already-open
+      //    "#general" chat box belongs to the requested server.
       const serverStep = await waitForMatch(
         ctx.browser,
         (items, url) => {
           if (url.includes('/login')) return { kind: 'login' as const }
-          const box = findChatTextboxId(items)
-          if (box && box.label.toLowerCase().includes(channel.toLowerCase())) {
-            return { kind: 'in_channel' as const, box }
-          }
           const srv =
             findElementIdByText(items, server, 'treeitem', true) ??
             findElementIdByText(items, server, 'link', true) ??
@@ -226,8 +252,8 @@ export const discordSkills: Record<string, SkillDefinition> = {
 
       let resolvedServer = server
       let resolvedChannel = `#${channel}`
-      let box = serverStep.match.kind === 'in_channel' ? serverStep.match.box : null
-      if (!box && serverStep.match.kind === 'server') {
+      let box: { id: number; label: string } | null = null
+      if (serverStep.match.kind === 'server') {
         const okServer = await confirmFuzzyMatch('server', server, serverStep.match.srv, ctx)
         if (!okServer) {
           return {
@@ -467,8 +493,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
         }
         await ctx.browser.click(chanStep.match.id)
         await new Promise((r) => setTimeout(r, 900))
-        const text = await ctx.browser.readText()
-        const tail = text.slice(-1400).trim()
+        const tail = await readDiscordMessages(ctx.browser, 1600)
         logLine('skill', `discord_read_latest CHANNEL server="${server}" channel="${chanStep.match.label}" chars=${tail.length}`)
         return tail
           ? { ok: true, message: `Latest messages in ${chanStep.match.label} (${server || 'current server'}):\n${tail}` }
@@ -501,8 +526,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
           await ctx.browser.click(dmStep.match.dm.id)
           await new Promise((r) => setTimeout(r, 800))
         }
-        const text = await ctx.browser.readText()
-        const tail = text.slice(-1200).trim()
+        const tail = await readDiscordMessages(ctx.browser, 1400)
         logLine('skill', `discord_read_latest person="${person}" chars=${tail.length}`)
         return tail
           ? { ok: true, message: `Latest messages with ${person}:\n${tail}` }
@@ -515,8 +539,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
       const activeUrl = (list.tabs.find((t) => t.id === list.active)?.url ?? '').toLowerCase()
       const activeTitle = list.tabs.find((t) => t.id === list.active)?.title ?? 'Discord'
       if (activeUrl.includes('/channels/') && !activeUrl.includes('/channels/@me')) {
-        const text = await ctx.browser.readText()
-        const tail = text.slice(-1400).trim()
+        const tail = await readDiscordMessages(ctx.browser, 1600)
         logLine('skill', `discord_read_latest CURRENT_CHANNEL title="${activeTitle}" chars=${tail.length}`)
         return tail
           ? { ok: true, message: `Latest messages in ${activeTitle}:\n${tail}` }
@@ -549,8 +572,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
       const recentNames = dms.slice(0, 5).map((d) => d.label).join(', ')
       await ctx.browser.click(top.id)
       await new Promise((r) => setTimeout(r, 900))
-      const text = await ctx.browser.readText()
-      const tail = text.slice(-1000).trim()
+      const tail = await readDiscordMessages(ctx.browser, 1200)
       logLine('skill', `discord_read_latest top="${top.label}" recent="${recentNames}" chars=${tail.length}`)
       return {
         ok: true,
