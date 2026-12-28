@@ -236,6 +236,26 @@ async function handle(msg) {
       return { clicked: true };
     }
 
+    case 'rightClick': {
+      const t = await activeTab();
+      const info = await evalInTab(
+        t.id,
+        `(() => {
+          const el = document.querySelector('[data-doer-id="${Number(msg.elementId)}"]');
+          if (!el) return null;
+          el.scrollIntoView({ block: 'center', inline: 'center' });
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        })()`
+      );
+      if (!info) throw new Error(`Element [${msg.elementId}] not found.`);
+      await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: info.x, y: info.y, button: 'none' });
+      await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mousePressed', x: info.x, y: info.y, button: 'right', clickCount: 1 });
+      await cdp(t.id, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: info.x, y: info.y, button: 'right', clickCount: 1 });
+      await new Promise((r) => setTimeout(r, 350));
+      return { rightClicked: true };
+    }
+
     case 'type': {
       const t = await activeTab();
       const check = await evalInTab(

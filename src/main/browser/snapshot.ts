@@ -14,7 +14,16 @@ export const SNAPSHOT_JS = `
   let n = 0;
   // Prioritize editable inputs & textboxes FIRST so chat boxes (Discord, Slack, WhatsApp, Gmail, X)
   // are never cut off by dense sidebars or navigation links.
-  const all = Array.from(document.querySelectorAll(sel));
+  // Scope to the topmost visible modal dialog when one is open so agents see popup controls
+  // (e.g. Discord User Settings, Gmail compose, Slack modals) instead of the background page.
+  const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((d) => {
+    const dr = d.getBoundingClientRect();
+    const dcs = getComputedStyle(d);
+    return dr.width > 120 && dr.height > 120 && dcs.visibility !== 'hidden' && dcs.display !== 'none' && parseFloat(dcs.opacity) !== 0;
+  });
+  const scopeRoot = dialogs.length > 0 ? dialogs[dialogs.length - 1] : document;
+  const scoped = Array.from(scopeRoot.querySelectorAll(sel));
+  const all = dialogs.length > 0 && scoped.length >= 2 ? scoped : Array.from(document.querySelectorAll(sel));
   const priorityOf = (el) => {
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
@@ -170,6 +179,7 @@ export interface BrowserDriver {
   readText(): Promise<string>
   evalInPage<T = unknown>(expression: string): Promise<T>
   click(elementId: number): Promise<BrowserSnapshot>
+  rightClick?(elementId: number): Promise<void>
   type(elementId: number, text: string, pressEnter?: boolean): Promise<BrowserSnapshot>
   pressKey(key: string): Promise<BrowserSnapshot>
   scroll(direction?: 'down' | 'up', amount?: number): Promise<BrowserSnapshot>

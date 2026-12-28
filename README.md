@@ -37,7 +37,6 @@ Speak or type in **English, Hinglish, or 10 Indian languages**, and Doer operate
 - **Messaging** — read, open, and send messages on Discord and WhatsApp Web with approval prompts
 - **Fast local actions** — instant 0-token handling for everyday commands (scroll, back/forward, tabs, skip ad, open apps)
 - **Browser & desktop** — works inside your logged-in Brave/Chrome (with a subtle edge glow) and controls native Linux apps via AT-SPI2
-- **Floating mic pill** — compact draggable voice pill with live waveform, `Ctrl+Alt+Space` toggle, tray menu, and a Settings switch
 
 ---
 
@@ -63,6 +62,45 @@ flowchart LR
   llm --> tts
 ```
 
+<details open>
+<summary><strong>Command Routing Flow</strong></summary>
+
+```mermaid
+flowchart TD
+  in(["Voice / Text Command"])
+  fp{"Matches 0-Token<br/>Fast-Path?"}
+  exec_fp["Run Directly<br/>(scroll · media · tabs · open)"]
+  skill{"Has Deterministic<br/>Site Skill?"}
+  exec_sk["Run Site Skill<br/>(Spotify · YT · GDrive · Discord · WhatsApp)"]
+  agent["Sarvam 105B Agent Loop<br/>(compact DOM snapshot + guards)"]
+  done(["Verify & Speak Reply"])
+
+  in --> fp
+  fp -->|Yes| exec_fp --> done
+  fp -->|No| skill
+  skill -->|Yes| exec_sk --> done
+  skill -->|No| agent --> done
+```
+
+</details>
+
+---
+
+## Why DOM Trees Instead of Screenshots?
+
+| Approach | Speed | Token Cost | Reliability on Logged-in Apps |
+| :--- | :--- | :--- | :--- |
+| **Doer (DOM / AT-SPI2 + Fast-Path)** | Instant for local actions; 1–3 steps for web tasks | **0 tokens** on fast-paths; compact element trees otherwise | Uses your real Chrome/Brave profile with deterministic selectors |
+| Screenshot-loop agents | Slow (capture → upload → guess coordinates) | High (image tokens every step) | Easily breaks on small icons, dark themes, and dynamic layouts |
+
+---
+
+## Live Preview & Interface
+
+- **Logs | Preview toggle** — switch between real-time tool/token logs and a live in-memory browser preview (RAM-only, nothing written to disk) with zoom, pan, and a corner minimap.
+- **Transparent metrics** — every command displays step count, tool calls, and token usage (including `0 tokens (local fast-path)`).
+- **Subtle browser glow** — highlights corners and side borders of the active tab while Doer is acting on it.
+
 ---
 
 ## Safety First
@@ -72,6 +110,29 @@ flowchart LR
 - **Anti-hallucination guards** — rejects invented YouTube `/watch?v=...` and Google Drive/Docs `/d/<filename>` URLs and routes to deterministic skills instead.
 - **Password refusal & instant stop** — refuses to type into password fields, cancels repeat-click loops, and supports instant abort via **Stop** or `Ctrl+Alt+X`.
 - **Local-only bridge** — Doer Bridge listens on `127.0.0.1` only, accepts connections strictly from the extension origin, and auto-detaches `chrome.debugger` after 5 seconds of idle time.
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant A as Doer Agent
+  participant G as Safety Guard
+  participant B as Doer Bridge (Browser)
+
+  U->>A: "Send 'Good Night' to #general on Sarvam"
+  A->>G: Check action (messaging / shell / secrets)
+  G-->>U: Request approval (server, channel, message)
+  alt Approved
+    U-->>G: Approve
+    G-->>A: Proceed
+    A->>B: Execute action on real tab
+    B-->>A: Verified result
+    A-->>U: Confirm & speak reply
+  else Denied
+    U-->>G: Deny
+    G-->>A: Abort
+    A-->>U: Cancelled safely (no action taken)
+  end
+```
 
 ---
 
@@ -129,8 +190,6 @@ worker/.venv/bin/python worker/check_atspi.py
 pnpm dev
 ```
 
-*(Optional on KDE Plasma 6 Wayland: run `./scripts/setup-kde-orb-rule.sh` once to keep the floating **Doer Orb** pinned on top across all virtual desktops until the native `gtk4-layer-shell` sidecar lands.)*
-
 ---
 
 ## Example Commands
@@ -147,6 +206,29 @@ pnpm dev
 
 ---
 
+## Project Structure
+
+```text
+doer/
+├── chrome-extension/        # MV3 Doer Bridge extension (127.0.0.1 CDP relay)
+├── resources/               # App icon and light/dark SVG wordmarks
+├── scripts/                 # Helper scripts (KDE Plasma floating orb rule)
+├── src/
+│   ├── main/
+│   │   ├── agent/           # Agent runner, prompt, fast-path, tools, safety
+│   │   │   └── skills/      # Media (Spotify/YT/YT Music), GDrive, Discord, WhatsApp
+│   │   ├── browser/         # ChromeBridge, Playwright fallback, snapshot, edge glow
+│   │   ├── core/            # Logger, safety guardrails, config
+│   │   └── index.ts         # Electron main process, tray, hotkeys, IPC
+│   ├── preload/             # Context-isolated IPC bridge
+│   ├── renderer/src/        # React UI (App, Live Preview, Settings, FloatingOrb)
+│   └── shared/              # Shared IPC types
+├── tests/                   # 46 zero-dependency unit tests (node --test)
+└── worker/                  # Python AT-SPI2 desktop accessibility helper
+```
+
+---
+
 ## Scripts
 
 ```bash
@@ -156,6 +238,14 @@ pnpm typecheck  # Type-check main, preload, and renderer
 pnpm lint       # Run ESLint
 pnpm build      # Type-check and build production bundles
 ```
+
+---
+
+## Troubleshooting & Limitations
+
+- **Extension not connecting:** Make sure **Doer Bridge** is loaded and enabled in `brave://extensions` or `chrome://extensions`, and click **Reload (↻)** after pulling extension changes.
+- **Preview looks paused on another workspace:** On KDE Wayland, KWin pauses compositor frame callbacks for browser windows on inactive virtual desktops. Switch to the browser workspace to refresh the live preview.
+- **Main-process changes not taking effect:** Restart `pnpm dev` after editing files under `src/main/`.
 
 ---
 

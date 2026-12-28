@@ -330,12 +330,25 @@ function checkFakeDriveUrl(target: string): string | null {
   }
 }
 
+function checkFakeDiscordUrl(target: string): string | null {
+  try {
+    const u = new URL(target.startsWith('http') ? target : `https://${target}`)
+    if (!/(^|\.)discord\.com$/i.test(u.hostname)) return null
+    if (/^\/(?:app\/)?settings(\/|$)/i.test(u.pathname)) {
+      return `ERROR: Discord has no "${u.pathname}" URL (settings opens as a popup modal). Call run_skill("discord_open_settings", {}) instead.`
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export async function executeTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<string> {
   const b = ctx.activeBrowser
   switch (name) {
     case 'browser_open': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target)
+      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target) ?? checkFakeDiscordUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.open(target)
       const prev = ctx.getLastUrl()
@@ -347,7 +360,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'browser_new_tab': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target)
+      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target) ?? checkFakeDiscordUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.newTab(target)
       ctx.setLastUrl(snap.url)
@@ -421,6 +434,21 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
       const clickedLabel = meta?.label ? ` "${meta.label.slice(0, 80)}"` : ''
       const navigated = Boolean(prevUrl && prevUrl !== snap.url)
       const navNote = navigated ? ` (navigated to ${snap.url})` : ''
+      let stateNote = ''
+      if (!navigated) {
+        const selected = await b
+          .evalInPage<boolean>(`(() => {
+            const el = document.querySelector('[data-doer-id="${Number(element_id)}"]');
+            if (!el) return false;
+            return (
+              el.getAttribute('aria-checked') === 'true' ||
+              el.getAttribute('aria-pressed') === 'true' ||
+              el.getAttribute('aria-selected') === 'true'
+            );
+          })()`)
+          .catch(() => false)
+        if (selected) stateNote = ' (now selected)'
+      }
       let preview = ''
       if (navigated) {
         const snippet = await b
@@ -432,10 +460,19 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           .catch(() => '')
         if (snippet) preview = `\nVisible text preview:\n${snippet}`
       }
-      return `CLICKED [${element_id}]${clickedLabel}${navNote}${preview}\n${b.formatSnapshot(snap)}`
+      return `CLICKED [${element_id}]${clickedLabel}${navNote}${stateNote}${preview}\n${b.formatSnapshot(snap)}`
     }
     case 'browser_type': {
       const { element_id, text, press_enter } = BrowserTypeSchema.parse(rawArgs)
+      const curUrl = ctx.getLastUrl().toLowerCase()
+      if (press_enter && (curUrl.includes('discord.com') || curUrl.includes('web.whatsapp.com'))) {
+        const ok = ctx.onApproval
+          ? await ctx.onApproval('Send chat message?', `Site: ${curUrl}\nMessage: "${text}"`)
+          : false
+        if (!ok) {
+          return `CANCELLED: User denied sending "${text}".`
+        }
+      }
       const snap = await b.type(element_id, text, press_enter ?? false)
       ctx.setLastUrl(snap.url)
       const prefix = press_enter

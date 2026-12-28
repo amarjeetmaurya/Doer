@@ -223,6 +223,10 @@ export class ChromeBridge implements BrowserDriver {
     return snap
   }
 
+  async rightClick(elementId: number): Promise<void> {
+    await this.call('rightClick', { elementId })
+  }
+
   async type(elementId: number, text: string, pressEnter = false): Promise<BrowserSnapshot> {
     await this.call('type', { elementId, text, pressEnter })
     return this.snapshot()

@@ -8,6 +8,7 @@ import { checkClickAction, checkShellCommand } from '../core/safety'
 import { AtspiClient } from '../desktop/atspi'
 import { matchFastPath, rememberFastPath } from './fastpath'
 import { buildSystemPrompt } from './prompt'
+import { getSiteHints } from './skills/hints'
 import {
   runMediaControl,
   runMediaPlay,
@@ -561,7 +562,7 @@ export class DoerAgent {
 
     const historyContext = this.formatRecentHistory()
     const messages: ChatMessage[] = [
-      { role: 'system', content: buildSystemPrompt(resolvedLang) },
+      { role: 'system', content: buildSystemPrompt(resolvedLang, getSiteHints(lastOpenedUrl, instruction)) },
       { role: 'user', content: `${historyContext}${initialContext}User command: ${instruction}` }
     ]
 

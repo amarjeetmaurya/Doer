@@ -319,7 +319,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
 
   discord_open_dm: {
     name: 'discord_open_dm',
-    description: 'Open a Discord DM conversation by person name (does not send). Args: { person }.',
+    description: 'Open a Discord DM conversation by person name (does not send). If the user is visible in the current server channel, right-clicks their name and chooses Message. Args: { person }.',
     argsSchema: z.object({
       person: z.string().trim().min(1).max(120)
     }),
@@ -327,6 +327,51 @@ export const discordSkills: Record<string, SkillDefinition> = {
       const person = String(args.person ?? '').trim()
       if (!person) return { ok: false, message: 'discord_open_dm requires "person".' }
 
+      // 1. If we're on a Discord server channel and the highlighted username is visible,
+      //    right-click it and click "Message" to jump straight to their DM (before leaving the channel).
+      if (ctx.browser.rightClick) {
+        await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+        const taggedUser = await ctx.browser
+          .evalInPage<boolean>(`(() => {
+            const q = ${JSON.stringify(person.toLowerCase())};
+            const candidates = Array.from(document.querySelectorAll('span[role="button"], span[class*="username"], a[role="button"], h3 span'));
+            const hit = [...candidates].reverse().find(el => {
+              const t = (el.innerText || '').trim().toLowerCase();
+              return t === q || (t.includes(q) && t.length <= q.length + 12);
+            });
+            if (!hit) return false;
+            hit.scrollIntoView({ block: 'center' });
+            hit.setAttribute('data-doer-id', '999988');
+            return true;
+          })()`)
+          .catch(() => false)
+
+        if (taggedUser) {
+          await ctx.browser.rightClick(999988)
+          let clickedMsg = false
+          const deadline = Date.now() + 2000
+          while (Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 250))
+            clickedMsg = await ctx.browser
+              .evalInPage<boolean>(`(() => {
+                const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
+                const msg = items.find(el => /^message$/i.test((el.innerText || '').trim()) || el.id === 'user-context-message');
+                if (!msg) return false;
+                msg.click();
+                return true;
+              })()`)
+              .catch(() => false)
+            if (clickedMsg) break
+          }
+          if (clickedMsg) {
+            await new Promise((r) => setTimeout(r, 800))
+            logLine('skill', `discord_open_dm VIA_CONTEXT_MENU person="${person}"`)
+            return { ok: true, message: `Opened Discord DM with ${person}.` }
+          }
+        }
+      }
+
+      // 2. Otherwise switch to @me and look in the existing DM list.
       await ensureDiscordDMs(ctx.browser)
       const res = await waitForMatch(
         ctx.browser,
@@ -345,7 +390,12 @@ export const discordSkills: Record<string, SkillDefinition> = {
         10000,
         700
       )
-      if (!res.match) return { ok: false, message: `Could not find Discord DM "${person}".` }
+      if (!res.match) {
+        return {
+          ok: false,
+          message: `Could not find Discord DM "${person}". Do NOT click a different person or send messages via browser_type — stop and tell the user.`
+        }
+      }
       if (res.match.kind === 'login') return { ok: false, message: 'Discord is not logged in.' }
       if (res.match.kind === 'dm') {
         await ctx.browser.click(res.match.dm.id)
@@ -578,6 +628,289 @@ export const discordSkills: Record<string, SkillDefinition> = {
         ok: true,
         message: `Top recent DMs on Discord: ${recentNames}.\n\nMost recent DM is "${top.label}". Latest visible text:\n${tail}`
       }
+    }
+  },
+
+  discord_open_settings: {
+    name: 'discord_open_settings',
+    description: 'Open Discord User Settings modal reliably, and optionally jump to a sidebar section like "Appearance", "Voice & Video", "Notifications", or "Billing". Args: { section? }.',
+    argsSchema: z.object({
+      section: z.string().trim().max(80).optional()
+    }),
+    run: async (args, ctx) => {
+      const section = String(args.section ?? '').trim()
+      await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+      const tagged = await ctx.browser
+        .evalInPage<{ ok: boolean; reason?: string }>(`(() => {
+          const already = document.querySelector('[aria-label="Close"], [aria-label="User Settings"][aria-expanded="true"]');
+          if (already && /My Account|Appearance|Voice & Video/i.test(document.body.innerText || '')) {
+            return { ok: false, reason: 'already_open' };
+          }
+          const btn =
+            document.querySelector('button[aria-label="User Settings"]') ||
+            document.querySelector('[aria-label="User Settings"][role="button"]') ||
+            document.querySelector('[aria-label="User Settings"]');
+          if (!btn) return { ok: false, reason: 'not_found' };
+          btn.scrollIntoView({ block: 'center' });
+          btn.setAttribute('data-doer-id', '999991');
+          return { ok: true };
+        })()`)
+        .catch(() => ({ ok: false, reason: 'eval_failed' }))
+
+      let opened = tagged.reason === 'already_open'
+      if (!opened) {
+        if (!tagged.ok) {
+          return { ok: false, message: 'Could not find the Discord User Settings button on screen.' }
+        }
+        await ctx.browser.click(999991)
+        const deadline = Date.now() + 8000
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 400))
+          opened = await ctx.browser
+            .evalInPage<boolean>(`Boolean(
+              document.querySelector('[aria-label="Close"]') ||
+              /My Account|Password & Security|Voice & Video|Account Status/i.test(document.body.innerText || '')
+            )`)
+            .catch(() => false)
+          if (opened) break
+        }
+      }
+
+      if (!opened) {
+        logLine('skill', `discord_open_settings opened=false`)
+        return { ok: false, message: 'Clicked User Settings, but the Discord settings modal did not appear.' }
+      }
+
+      if (section) {
+        const clickedSection = await ctx.browser
+          .evalInPage<boolean>(`(() => {
+            const q = ${JSON.stringify(section.toLowerCase())};
+            const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).pop() || document;
+            const items = Array.from(dialog.querySelectorAll('[role="tab"], [role="button"], button, div'));
+            const hit = items.find(el => {
+              const t = (el.innerText || '').trim().toLowerCase();
+              return t === q && el.children.length <= 2;
+            });
+            if (!hit) return false;
+            hit.scrollIntoView({ block: 'center' });
+            hit.click();
+            return true;
+          })()`)
+          .catch(() => false)
+        if (clickedSection) {
+          await new Promise((r) => setTimeout(r, 500))
+          logLine('skill', `discord_open_settings opened=true section="${section}"`)
+          return { ok: true, message: `Opened Discord User Settings → ${section}.` }
+        }
+      }
+
+      logLine('skill', `discord_open_settings opened=true`)
+      return { ok: true, message: 'Opened Discord User Settings.' }
+    }
+  },
+
+  discord_reply: {
+    name: 'discord_reply',
+    description: 'Reply to a message in the currently open Discord channel (asks approval). Args: { message, match? }.',
+    argsSchema: z.object({
+      message: z.string().trim().min(1).max(2000),
+      match: z.string().trim().max(200).optional()
+    }),
+    run: async (args, ctx) => {
+      if (!ctx.browser.rightClick) {
+        return { ok: false, message: 'Right-click is not supported by the current browser driver.' }
+      }
+      const message = String(args.message ?? '').trim()
+      const match = String(args.match ?? '').trim().toLowerCase()
+      await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+
+      const target = await ctx.browser
+        .evalInPage<{ ok: boolean; snippet?: string }>(`(() => {
+          const items = Array.from(document.querySelectorAll('li[id^="chat-messages-"]'));
+          if (!items.length) return { ok: false };
+          const q = ${JSON.stringify(match)};
+          const chosen = q
+            ? [...items].reverse().find(li => (li.innerText || '').toLowerCase().includes(q))
+            : items[items.length - 1];
+          if (!chosen) return { ok: false };
+          const el = chosen.querySelector('[id^="message-content-"]') || chosen;
+          el.scrollIntoView({ block: 'center' });
+          el.setAttribute('data-doer-id', '999990');
+          return { ok: true, snippet: (chosen.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80) };
+        })()`)
+        .catch(() => ({ ok: false, snippet: '' }))
+
+      if (!target.ok) {
+        return { ok: false, message: match ? `Could not find a message matching "${match}".` : 'No messages found in the open Discord channel.' }
+      }
+
+      const approved = ctx.onApproval
+        ? await ctx.onApproval('Reply to Discord message?', `Replying to: "${target.snippet ?? ''}"\nMessage: "${message}"`)
+        : false
+      if (!approved) return { ok: false, message: 'Cancelled Discord reply.' }
+
+      await ctx.browser.rightClick(999990)
+      await new Promise((r) => setTimeout(r, 600))
+      const clickedReply = await ctx.browser
+        .evalInPage<boolean>(`(() => {
+          const item = document.querySelector('#message-reply');
+          if (!item) return false;
+          item.click();
+          return true;
+        })()`)
+        .catch(() => false)
+      if (!clickedReply) {
+        return { ok: false, message: 'Opened context menu, but could not find Reply.' }
+      }
+
+      await new Promise((r) => setTimeout(r, 500))
+      const taggedBox = await ctx.browser
+        .evalInPage<boolean>(`(() => {
+          const box = document.querySelector('[role="textbox"]');
+          if (!box) return false;
+          box.setAttribute('data-doer-id', '999989');
+          return true;
+        })()`)
+        .catch(() => false)
+      if (!taggedBox) {
+        return { ok: false, message: 'Reply started, but could not find the Discord message box.' }
+      }
+      await ctx.browser.type(999989, message, true)
+      logLine('skill', `discord_reply SENT snippet="${target.snippet ?? ''}"`)
+      return { ok: true, message: `Replied "${message}" on Discord.` }
+    }
+  },
+
+  discord_react: {
+    name: 'discord_react',
+    description: 'Add a quick emoji reaction to a message in the currently open Discord channel. Args: { emoji: "thumbsup"|"laughing"|"eyes"|"joy", match?: "text inside target message (NOT an emoji)" }.',
+    argsSchema: z.object({
+      emoji: z.string().trim().max(40).optional(),
+      match: z.string().trim().max(200).optional()
+    }),
+    run: async (args, ctx) => {
+      if (!ctx.browser.rightClick) {
+        return { ok: false, message: 'Right-click is not supported by the current browser driver.' }
+      }
+      const rawMatch = String(args.match ?? '').trim()
+      const matchIsEmoji = /^:?[a-z0-9_+-]+:?$/i.test(rawMatch) && /thumbsup|laugh|joy|eyes|\+1|satisfied/i.test(rawMatch)
+      const emoji = String(args.emoji ?? (matchIsEmoji ? rawMatch.replace(/:/g, '') : 'thumbsup')).trim().toLowerCase()
+      const match = matchIsEmoji ? '' : rawMatch.toLowerCase()
+      await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+
+      const target = await ctx.browser
+        .evalInPage<{ ok: boolean }>(`(() => {
+          const items = Array.from(document.querySelectorAll('li[id^="chat-messages-"]'));
+          if (!items.length) return { ok: false };
+          const q = ${JSON.stringify(match)};
+          const chosen = q
+            ? [...items].reverse().find(li => (li.innerText || '').toLowerCase().includes(q))
+            : items[items.length - 1];
+          if (!chosen) return { ok: false };
+          const el = chosen.querySelector('[id^="message-content-"]') || chosen;
+          el.scrollIntoView({ block: 'center' });
+          el.setAttribute('data-doer-id', '999990');
+          return { ok: true };
+        })()`)
+        .catch(() => ({ ok: false }))
+      if (!target.ok) {
+        return { ok: false, message: match ? `Could not find a message matching "${match}".` : 'No messages found in the open Discord channel.' }
+      }
+
+      await ctx.browser.rightClick(999990)
+      let reacted = false
+      const deadline = Date.now() + 2000
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200))
+        reacted = await ctx.browser
+          .evalInPage<boolean>(`(() => {
+            const q = ${JSON.stringify(emoji)};
+            const quick = Array.from(document.querySelectorAll('[id^="message-quickreact-"]'));
+            const hit =
+              quick.find(el => (el.innerText || '').toLowerCase().includes(q)) ||
+              quick[1] ||
+              quick[0] ||
+              document.querySelector('[aria-label*="react with " i]');
+            if (hit) {
+              hit.click();
+              return true;
+            }
+            return false;
+          })()`)
+          .catch(() => false)
+        if (reacted) break
+      }
+      logLine('skill', `discord_react emoji="${emoji}" ok=${reacted}`)
+      return reacted
+        ? { ok: true, message: `Added reaction "${emoji}" on Discord.` }
+        : { ok: false, message: 'Opened context menu, but could not find a quick reaction button. Do NOT click random avatars or Jump To Reply buttons — stop and tell the user.' }
+    }
+  },
+
+  discord_delete_message: {
+    name: 'discord_delete_message',
+    description: 'Delete one of your own messages in the currently open Discord channel (asks approval). Args: { match? }.',
+    argsSchema: z.object({
+      match: z.string().trim().max(200).optional()
+    }),
+    run: async (args, ctx) => {
+      if (!ctx.browser.rightClick) {
+        return { ok: false, message: 'Right-click is not supported by the current browser driver.' }
+      }
+      const match = String(args.match ?? '').trim().toLowerCase()
+      await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+
+      const target = await ctx.browser
+        .evalInPage<{ ok: boolean; snippet?: string }>(`(() => {
+          const items = Array.from(document.querySelectorAll('li[id^="chat-messages-"]'));
+          if (!items.length) return { ok: false };
+          const q = ${JSON.stringify(match)};
+          const chosen = q
+            ? [...items].reverse().find(li => (li.innerText || '').toLowerCase().includes(q))
+            : items[items.length - 1];
+          if (!chosen) return { ok: false };
+          const el = chosen.querySelector('[id^="message-content-"]') || chosen;
+          el.scrollIntoView({ block: 'center' });
+          el.setAttribute('data-doer-id', '999990');
+          return { ok: true, snippet: (chosen.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80) };
+        })()`)
+        .catch(() => ({ ok: false, snippet: '' }))
+      if (!target.ok) {
+        return { ok: false, message: match ? `Could not find a message matching "${match}".` : 'No messages found to delete.' }
+      }
+
+      const approved = ctx.onApproval
+        ? await ctx.onApproval('Delete Discord message?', `Message: "${target.snippet ?? ''}"`)
+        : false
+      if (!approved) return { ok: false, message: 'Cancelled deleting Discord message.' }
+
+      await ctx.browser.rightClick(999990)
+      await new Promise((r) => setTimeout(r, 600))
+      const clickedDel = await ctx.browser
+        .evalInPage<boolean>(`(() => {
+          const item = document.querySelector('#message-delete');
+          if (!item) return false;
+          item.click();
+          return true;
+        })()`)
+        .catch(() => false)
+      if (!clickedDel) {
+        return { ok: false, message: 'Delete Message option was not available (you can only delete your own messages or ones you have permission to delete).' }
+      }
+
+      await new Promise((r) => setTimeout(r, 600))
+      const confirmed = await ctx.browser
+        .evalInPage<boolean>(`(() => {
+          const btn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => /delete/i.test(b.innerText || ''));
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`)
+        .catch(() => false)
+      logLine('skill', `discord_delete_message confirmed=${confirmed} snippet="${target.snippet ?? ''}"`)
+      return confirmed
+        ? { ok: true, message: `Deleted Discord message "${target.snippet ?? ''}".` }
+        : { ok: false, message: 'Opened Delete confirmation modal, but could not click confirm.' }
     }
   }
 }
