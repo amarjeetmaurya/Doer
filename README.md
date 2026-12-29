@@ -17,8 +17,17 @@ Speak or type in **English, Hinglish, or 10 Indian languages**, and Doer operate
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square)](tsconfig.node.json)
 [![Electron](https://img.shields.io/badge/Electron-44-47848f?style=flat-square)](package.json)
 [![Tests](https://img.shields.io/badge/tests-59_passing-16a34a?style=flat-square)](#scripts)
+[![Demo Video](https://img.shields.io/badge/Demo-Watch_Video-e07645?style=flat-square)](https://drive.google.com/file/d/1MbedYquu7_IXxusj5jjLzCj1-HlplbNC/view?usp=sharing)
 
 </div>
+
+---
+
+## Demo Video
+
+Watch Doer live — problem statement, architecture, and real actions across Discord, Google Drive, YouTube, and Excalidraw (built for **Resolution 05 — Stop Procrastinating**):
+
+> **[Watch the Demo Video (Google Drive)](https://drive.google.com/file/d/1MbedYquu7_IXxusj5jjLzCj1-HlplbNC/view?usp=sharing)**
 
 ---
 
