@@ -40,22 +40,93 @@ function GripGlyph(): React.JSX.Element {
   )
 }
 
-function MicGlyph(): React.JSX.Element {
+function DoerBotGlyph({ mode }: { mode: OrbMode }): React.JSX.Element {
+  const outerRef = useRef<SVGPathElement>(null)
+  const innerRef = useRef<SVGPathElement>(null)
+  const modeRef = useRef<OrbMode>(mode)
+  modeRef.current = mode
+
+  useEffect(() => {
+    let raf = 0
+    let t = 0
+    let dStretch = 0
+
+    const buildD = (s: number): string => {
+      const top = 12 - s
+      const topIn = 27 - s
+      const bot = 124 + s
+      const botIn = 109 + s
+      return `M12 ${top.toFixed(1)} H102 C135 ${top.toFixed(1)} 158 ${(35 - s * 0.6).toFixed(1)} 158 68 C158 ${(101 + s * 0.6).toFixed(1)} 135 ${bot.toFixed(1)} 102 ${bot.toFixed(1)} H12 L22 ${botIn.toFixed(1)} H102 C126 ${botIn.toFixed(1)} 143 ${(92 + s * 0.6).toFixed(1)} 143 68 C143 ${(44 - s * 0.6).toFixed(1)} 126 ${topIn.toFixed(1)} 102 ${topIn.toFixed(1)} H12 Z`
+    }
+
+    const buildD2 = (s: number): string => {
+      return `M12 ${(34 - s).toFixed(1)} H102 C123 ${(34 - s).toFixed(1)} 136 ${(48 - s * 0.5).toFixed(1)} 136 68 C136 ${(88 + s * 0.5).toFixed(1)} 123 ${(102 + s).toFixed(1)} 102 ${(102 + s).toFixed(1)} H23 L33 ${(87 + s).toFixed(1)} H102 C114 ${(87 + s).toFixed(1)} 121 ${(80 + s * 0.5).toFixed(1)} 121 68 C121 ${(56 - s * 0.5).toFixed(1)} 114 ${(49 - s).toFixed(1)} 102 ${(49 - s).toFixed(1)} H12 Z`
+    }
+
+    const tick = (): void => {
+      const m = modeRef.current
+      const isSpeaking = m === 'done'
+      const isThinking = m === 'transcribing' || m === 'running' || m === 'approval'
+      const isListening = m === 'listening'
+      const isError = m === 'error'
+
+      t += isSpeaking ? 0.14 : isThinking ? 0.08 : isListening ? 0.055 : 0.02
+      const pulse = isSpeaking
+        ? (Math.sin(t) * 0.5 + 0.5) * 6 + 3
+        : isListening
+          ? (Math.sin(t) * 0.5 + 0.5) * 3.5 + 1.5
+          : isThinking
+            ? (Math.sin(t) * 0.5 + 0.5) * 2.5 + 1
+            : 0
+
+      dStretch += (pulse - dStretch) * 0.08
+      const outerColor = isError
+        ? '#f87171'
+        : isSpeaking
+          ? '#7dd3fc'
+          : isListening
+            ? '#38bdf8'
+            : isThinking
+              ? '#fbbf24'
+              : '#FAF7F2'
+
+      if (outerRef.current) {
+        outerRef.current.setAttribute('d', buildD(dStretch))
+        outerRef.current.setAttribute('fill', outerColor)
+        outerRef.current.style.filter =
+          m === 'idle' ? 'none' : `drop-shadow(0 0 ${(5 + dStretch).toFixed(1)}px ${outerColor})`
+      }
+      if (innerRef.current) {
+        innerRef.current.setAttribute('d', buildD2(dStretch * 0.45))
+      }
+      raf = requestAnimationFrame(tick)
+    }
+
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
   return (
-    <svg
-      width="17"
-      height="17"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.1"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="9" y="3" width="6" height="11" rx="3" />
-      <path d="M5 11a7 7 0 0 0 14 0" />
-      <line x1="12" y1="18" x2="12" y2="21" />
+    <svg width="84" height="66" viewBox="0 0 172 136" fill="none" aria-hidden="true">
+      <path
+        ref={outerRef}
+        d="M12 12 H102 C135 12 158 35 158 68 C158 101 135 124 102 124 H12 L22 109 H102 C126 109 143 92 143 68 C143 44 126 27 102 27 H12 Z"
+        fill="#FAF7F2"
+      />
+      <path
+        ref={innerRef}
+        d="M12 34 H102 C123 34 136 48 136 68 C136 88 123 102 102 102 H23 L33 87 H102 C114 87 121 80 121 68 C121 56 114 49 102 49 H12 Z"
+        fill="#FAF7F2"
+        opacity="0.9"
+      />
+      <g>
+        <rect x="46" y="55" width="15" height="26" rx="7.5" fill="#f0f9ff" />
+        <circle cx="51" cy="61.5" r="2.3" fill="#ffffff" opacity="0.95" />
+        <circle cx="55.5" cy="66" r="1.1" fill="#bae6fd" opacity="0.8" />
+        <rect x="86" y="55" width="15" height="26" rx="7.5" fill="#f0f9ff" />
+        <circle cx="91" cy="61.5" r="2.3" fill="#ffffff" opacity="0.95" />
+        <circle cx="95.5" cy="66" r="1.1" fill="#bae6fd" opacity="0.8" />
+      </g>
     </svg>
   )
 }
@@ -382,7 +453,7 @@ export default function FloatingOrb(): React.JSX.Element {
             {mode === 'running' || mode === 'transcribing' ? (
               <span className="fo-spinner" />
             ) : (
-              <MicGlyph />
+              <DoerBotGlyph mode={mode} />
             )}
           </span>
         </button>

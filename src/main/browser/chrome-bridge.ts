@@ -143,23 +143,33 @@ export class ChromeBridge implements BrowserDriver {
     })
   }
 
+  private async waitForInitialHydration(initial: BrowserSnapshot, timeoutMs = 3500): Promise<BrowserSnapshot> {
+    let snap = initial
+    const deadline = Date.now() + timeoutMs
+    while (snap.items.length <= 2 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 500))
+      try {
+        snap = await this.snapshot()
+      } catch {
+        // Tab may still be navigating.
+      }
+    }
+    return snap
+  }
+
   async open(target: string): Promise<BrowserSnapshot> {
     const url = normalizeUrl(target)
     await this.call('open', { url })
-    let snap = await this.snapshot()
-    // SPAs (e.g. YouTube) can briefly return an empty skeleton right after navigation.
-    const deadline = Date.now() + 2500
-    while (!snap.title.trim() && snap.items.length <= 4 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 500))
-      snap = await this.snapshot()
-    }
-    return snap
+    const snap = await this.snapshot()
+    // SPAs (e.g. YouTube, Indus by Sarvam) can briefly return a skeleton with title set before hydrating.
+    return this.waitForInitialHydration(snap, 3500)
   }
 
   async newTab(target: string): Promise<BrowserSnapshot> {
     const url = normalizeUrl(target)
     await this.call('newTab', { url })
-    return this.snapshot()
+    const snap = await this.snapshot()
+    return this.waitForInitialHydration(snap, 3500)
   }
 
   async listTabs(): Promise<{ active: number; tabs: Array<{ id: number; title?: string; url?: string }> }> {
@@ -173,6 +183,10 @@ export class ChromeBridge implements BrowserDriver {
 
   async closeTab(tabId?: number): Promise<{ closedId: number }> {
     return await this.call('closeTab', tabId !== undefined ? { tabId } : {})
+  }
+
+  async focusWindow(tabId?: number): Promise<{ focused: boolean; windowId?: number }> {
+    return await this.call('focusWindow', tabId !== undefined ? { tabId } : {})
   }
 
   async snapshot(): Promise<BrowserSnapshot> {
@@ -225,6 +239,16 @@ export class ChromeBridge implements BrowserDriver {
 
   async rightClick(elementId: number): Promise<void> {
     await this.call('rightClick', { elementId })
+  }
+
+  async drag(x1: number, y1: number, x2: number, y2: number, steps = 12): Promise<void> {
+    await this.call('drag', { x1, y1, x2, y2, steps })
+  }
+
+  async clickAt(x: number, y: number, text?: string, clickCount = 1): Promise<void> {
+    const params: Record<string, unknown> = { x, y, clickCount }
+    if (text) params.text = text
+    await this.call('clickAt', params)
   }
 
   async type(elementId: number, text: string, pressEnter = false): Promise<BrowserSnapshot> {

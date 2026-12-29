@@ -110,7 +110,12 @@ const READ_CHAT_MESSAGES_JS = `(() => {
   for (const el of items) {
     const t = (el.innerText || '').replace(/\\r/g, '').replace(/\\n{3,}/g, '\\n\\n').trim();
     if (!t || t.length < 2) continue;
-    lines.push(t);
+    const links = Array.from(el.querySelectorAll('a[href^="http"]'))
+      .map((a) => a.getAttribute('href') || '')
+      .filter((u) => u && !/(?:cdn\\.discordapp\\.com|media\\.discordapp\\.net|discord\\.com\\/channels|tenor\\.com\\/view)/i.test(u));
+    const uniqueLinks = Array.from(new Set(links));
+    const linkPart = uniqueLinks.length > 0 ? '\\nLinks: ' + uniqueLinks.join(' , ') : '';
+    lines.push(t + linkPart);
   }
   const recent = lines.slice(-15);
   return recent.join('\\n---\\n');
@@ -126,6 +131,35 @@ async function readDiscordMessages(browser: BrowserDriver, maxChars = 1600): Pro
   }
   const text = await browser.readText()
   return text.slice(-Math.min(maxChars, 1400)).trim()
+}
+
+async function waitForDiscordChannelLoad(
+  browser: BrowserDriver,
+  prevUrl: string,
+  expectedChannel: string,
+  timeoutMs = 2500
+): Promise<string> {
+  const needle = expectedChannel.toLowerCase().replace(/[^a-z0-9]/g, '')
+  const deadline = Date.now() + timeoutMs
+  let lastTitle = ''
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 300))
+    try {
+      const info = await browser.evalInPage<{ url: string; title: string }>(
+        '({ url: location.href || "", title: document.title || "" })'
+      )
+      lastTitle = info?.title ?? ''
+      const urlChanged = Boolean(info?.url && info.url !== prevUrl)
+      const normTitle = lastTitle.toLowerCase().replace(/[^a-z0-9]/g, '')
+      if (urlChanged || (needle.length >= 3 && normTitle.includes(needle))) {
+        await new Promise((r) => setTimeout(r, 450))
+        return lastTitle
+      }
+    } catch {
+      break
+    }
+  }
+  return lastTitle
 }
 
 export const discordSkills: Record<string, SkillDefinition> = {
@@ -407,55 +441,60 @@ export const discordSkills: Record<string, SkillDefinition> = {
 
   discord_open_channel: {
     name: 'discord_open_channel',
-    description: 'Open a Discord server channel (does not send). Args: { server, channel }.',
+    description: 'Open a Discord server channel (does not send). Omit server only when switching inside the currently open server. Args: { channel, server? }.',
     argsSchema: z.object({
-      server: z.string().trim().min(1).max(120),
+      server: z.string().trim().max(120).optional(),
       channel: z.string().trim().min(1).max(120)
     }),
     run: async (args, ctx) => {
       const server = String(args.server ?? '').trim()
       const channel = String(args.channel ?? '').replace(/^#/, '').trim()
-      if (!server || !channel) {
-        return { ok: false, message: 'discord_open_channel requires "server" and "channel".' }
+      if (!channel) {
+        return { ok: false, message: 'discord_open_channel requires "channel".' }
       }
-      const ambiguous = await checkAmbiguousServer(server, ctx)
-      if (ambiguous) return { ok: false, message: ambiguous }
+      let resolvedServer = server || 'current server'
+      if (server) {
+        const ambiguous = await checkAmbiguousServer(server, ctx)
+        if (ambiguous) return { ok: false, message: ambiguous }
 
-      await ensureSiteTab(ctx.browser, 'discord.com', 'https://discord.com/channels/@me')
-      const serverStep = await waitForMatch(
-        ctx.browser,
-        (items, url) => {
-          if (url.includes('/login')) return { kind: 'login' as const }
-          const srv =
-            findElementIdByText(items, server, 'treeitem', true) ??
-            findElementIdByText(items, server, 'link', true) ??
-            findElementIdByText(items, server)
-          if (srv) return { kind: 'server' as const, srv }
-          return null
-        },
-        10000,
-        700
-      )
-      if (!serverStep.match) {
-        const servers = listDiscordTreeLabels(serverStep.snap.items)
-        logLine('skill', `discord_open_channel SERVER_NOT_FOUND server="${server}" visible=[${servers.join(', ')}]`)
-        return {
-          ok: false,
-          message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. Only retry if one clearly matches a spelling mistake for "${server}"; otherwise ask the user.`
+        await ensureSiteTab(ctx.browser, 'discord.com', 'https://discord.com/channels/@me')
+        const serverStep = await waitForMatch(
+          ctx.browser,
+          (items, url) => {
+            if (url.includes('/login')) return { kind: 'login' as const }
+            const srv =
+              findElementIdByText(items, server, 'treeitem', true) ??
+              findElementIdByText(items, server, 'link', true) ??
+              findElementIdByText(items, server)
+            if (srv) return { kind: 'server' as const, srv }
+            return null
+          },
+          10000,
+          700
+        )
+        if (!serverStep.match) {
+          const servers = listDiscordTreeLabels(serverStep.snap.items)
+          logLine('skill', `discord_open_channel SERVER_NOT_FOUND server="${server}" visible=[${servers.join(', ')}]`)
+          return {
+            ok: false,
+            message: `Could not find Discord server "${server}". Visible Discord servers: ${servers.join(', ') || '(none)'}. Only retry if one clearly matches a spelling mistake for "${server}"; otherwise ask the user.`
+          }
         }
-      }
-      if (serverStep.match.kind === 'login') return { ok: false, message: 'Discord is not logged in.' }
+        if (serverStep.match.kind === 'login') return { ok: false, message: 'Discord is not logged in.' }
 
-      const okServer = await confirmFuzzyMatch('server', server, serverStep.match.srv, ctx)
-      if (!okServer) {
-        return {
-          ok: false,
-          message: `Cancelled — user rejected suggested server "${cleanDiscordServerLabel(serverStep.match.srv.label)}".`
+        const okServer = await confirmFuzzyMatch('server', server, serverStep.match.srv, ctx)
+        if (!okServer) {
+          return {
+            ok: false,
+            message: `Cancelled — user rejected suggested server "${cleanDiscordServerLabel(serverStep.match.srv.label)}".`
+          }
         }
+        resolvedServer = cleanDiscordServerLabel(serverStep.match.srv.label)
+        logLine('skill', `discord_open_channel CLICK_SERVER id=${serverStep.match.srv.id} label="${resolvedServer}"`)
+        await ctx.browser.click(serverStep.match.srv.id)
+      } else {
+        await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
       }
-      const resolvedServer = cleanDiscordServerLabel(serverStep.match.srv.label)
-      logLine('skill', `discord_open_channel CLICK_SERVER id=${serverStep.match.srv.id} label="${resolvedServer}"`)
-      await ctx.browser.click(serverStep.match.srv.id)
       const chanStep = await waitForMatch(
         ctx.browser,
         (items) => findTextChannel(items, channel),
@@ -485,9 +524,43 @@ export const discordSkills: Record<string, SkillDefinition> = {
     }
   },
 
+  discord_list_channels: {
+    name: 'discord_list_channels',
+    description: 'List and count all visible channels in the currently open Discord server. Args: {}.',
+    argsSchema: z.object({}),
+    run: async (_args, ctx) => {
+      await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
+      const channels = await ctx.browser
+        .evalInPage<string[]>(`(() => {
+          const links = Array.from(document.querySelectorAll('a[href*="/channels/"]'));
+          const names = [];
+          const seen = new Set();
+          for (const a of links) {
+            const label = (a.getAttribute('aria-label') || a.innerText || '').replace(/\\s+/g, ' ').trim();
+            if (!label || /\\(category\\)/i.test(label)) continue;
+            if (!/(text|voice|forum|announcement|stage)\\s+channel/i.test(label)) continue;
+            const clean = label.replace(/^unread,\\s*/i, '');
+            if (seen.has(clean)) continue;
+            seen.add(clean);
+            names.push(clean);
+          }
+          return names;
+        })()`)
+        .catch(() => [])
+      if (channels.length === 0) {
+        return { ok: false, message: 'No visible server channels found on the current Discord tab.' }
+      }
+      logLine('skill', `discord_list_channels count=${channels.length}`)
+      return {
+        ok: true,
+        message: `Found ${channels.length} channels:\n${channels.map((c) => `- ${c}`).join('\n')}`
+      }
+    }
+  },
+
   discord_read_latest: {
     name: 'discord_read_latest',
-    description: 'Read latest visible Discord messages in a server channel, a DM, or the currently open chat. Args: { server?, channel?, person? }.',
+    description: 'Read latest visible Discord messages (with Links: URLs) in a server channel, a DM, or the currently open chat. Pass { server?, channel? } whenever the user names a server or channel; only pass {} for the already-open chat. Args: { server?, channel?, person? }.',
     argsSchema: z.object({
       server: z.string().trim().max(120).optional(),
       channel: z.string().trim().max(120).optional(),
@@ -500,10 +573,10 @@ export const discordSkills: Record<string, SkillDefinition> = {
 
       // 1. Server channel requested: open that server/channel and read its messages (never jump to DMs!).
       if (server || channel) {
+        await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
         if (server) {
           const ambiguous = await checkAmbiguousServer(server, ctx)
           if (ambiguous) return { ok: false, message: ambiguous }
-          await ensureSiteTab(ctx.browser, 'discord.com', DISCORD_DM_URL)
           const serverStep = await waitForMatch(
             ctx.browser,
             (items, url) => {
@@ -532,6 +605,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
         }
 
         const targetChannel = channel || 'general'
+        const prevUrl = (await ctx.browser.listTabs()).tabs.find((t) => (t.url ?? '').toLowerCase().includes('discord.com'))?.url ?? ''
         const chanStep = await waitForMatch(
           ctx.browser,
           (items) => findTextChannel(items, targetChannel),
@@ -542,7 +616,7 @@ export const discordSkills: Record<string, SkillDefinition> = {
           return { ok: false, message: `Could not find channel "#${targetChannel}" in "${server || 'current server'}".` }
         }
         await ctx.browser.click(chanStep.match.id)
-        await new Promise((r) => setTimeout(r, 900))
+        await waitForDiscordChannelLoad(ctx.browser, prevUrl, targetChannel)
         const tail = await readDiscordMessages(ctx.browser, 1600)
         logLine('skill', `discord_read_latest CHANNEL server="${server}" channel="${chanStep.match.label}" chars=${tail.length}`)
         return tail
@@ -744,8 +818,23 @@ export const discordSkills: Record<string, SkillDefinition> = {
         return { ok: false, message: match ? `Could not find a message matching "${match}".` : 'No messages found in the open Discord channel.' }
       }
 
+      const loc = await ctx.browser
+        .evalInPage<string>('document.title || ""')
+        .then((t) => {
+          const clean = t.replace(/^\(\d+\)\s*/, '').trim()
+          const parts = clean.split(/\s*\|\s*/).filter(Boolean)
+          // e.g. "Discord | #general | AnonymousTies" -> Server: AnonymousTies, Channel: #general
+          if (parts.length >= 3) return `Server: ${parts[2]}\nChannel: ${parts[1]}`
+          if (parts.length === 2) return `Chat: ${parts[1]}`
+          return ''
+        })
+        .catch(() => '')
+
       const approved = ctx.onApproval
-        ? await ctx.onApproval('Reply to Discord message?', `Replying to: "${target.snippet ?? ''}"\nMessage: "${message}"`)
+        ? await ctx.onApproval(
+            'Reply to Discord message?',
+            `${loc ? `${loc}\n` : ''}Replying to: "${target.snippet ?? ''}"\nMessage: "${message}"`
+          )
         : false
       if (!approved) return { ok: false, message: 'Cancelled Discord reply.' }
 
@@ -879,8 +968,22 @@ export const discordSkills: Record<string, SkillDefinition> = {
         return { ok: false, message: match ? `Could not find a message matching "${match}".` : 'No messages found to delete.' }
       }
 
+      const loc = await ctx.browser
+        .evalInPage<string>('document.title || ""')
+        .then((t) => {
+          const clean = t.replace(/^\(\d+\)\s*/, '').trim()
+          const parts = clean.split(/\s*\|\s*/).filter(Boolean)
+          if (parts.length >= 3) return `Server: ${parts[2]}\nChannel: ${parts[1]}`
+          if (parts.length === 2) return `Chat: ${parts[1]}`
+          return ''
+        })
+        .catch(() => '')
+
       const approved = ctx.onApproval
-        ? await ctx.onApproval('Delete Discord message?', `Message: "${target.snippet ?? ''}"`)
+        ? await ctx.onApproval(
+            'Delete Discord message?',
+            `${loc ? `${loc}\n` : ''}Message: "${target.snippet ?? ''}"`
+          )
         : false
       if (!approved) return { ok: false, message: 'Cancelled deleting Discord message.' }
 

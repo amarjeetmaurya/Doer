@@ -158,6 +158,7 @@ function App(): React.JSX.Element {
   const [approval, setApproval] = useState<ApprovalState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [floatingEnabled, setFloatingEnabled] = useState(true)
+  const [followWindow, setFollowWindow] = useState(false)
   const [feedView, setFeedView] = useState<'logs' | 'preview'>('logs')
   const [previewFrame, setPreviewFrame] = useState<{
     dataUrl: string
@@ -190,7 +191,14 @@ function App(): React.JSX.Element {
   const settingsRef = useRef<HTMLDivElement | null>(null)
   const langMenuRef = useRef<HTMLDivElement | null>(null)
   const recorderRef = useRef<MediaRecorder | null>(null)
+  const cancelVoiceRef = useRef(false)
+  const pendingExtraTextRef = useRef('')
+  const clearMainInputAfterVoiceRef = useRef(false)
+  const inputRef = useRef(input)
+  inputRef.current = input
   const chunksRef = useRef<Blob[]>([])
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const levelTimerRef = useRef<number | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const voiceEnabledRef = useRef(true)
   const languageRef = useRef<LanguagePreference>(language)
@@ -229,8 +237,18 @@ function App(): React.JSX.Element {
         const mime = detectAudioMime(audioBase64)
         const audio = new Audio(`data:${mime};base64,${audioBase64}`)
         audioRef.current = audio
+        audio.onplay = () => {
+          window.api.doer.setPillMode('done')
+        }
         audio.onended = () => {
           if (audioRef.current === audio) audioRef.current = null
+          window.api.doer.setPillMode('idle')
+          window.api.doer.setPillText('', 4500)
+        }
+        audio.onerror = () => {
+          if (audioRef.current === audio) audioRef.current = null
+          window.api.doer.setPillMode('idle')
+          window.api.doer.setPillText('', 4500)
         }
         await audio.play()
       } catch (err) {
@@ -347,17 +365,29 @@ function App(): React.JSX.Element {
     const offEvent = window.api.doer.onEvent((event) => {
       if (event.type === 'status') {
         pushLog({ kind: 'status', text: event.text })
+        window.api.doer.setPillText(event.text)
       } else if (event.type === 'step') {
         pushLog({ kind: 'step', text: event.tool, meta: `step ${event.step} · ${event.summary}` })
+        window.api.doer.setPillText(`${event.tool}`)
       } else if (event.type === 'result') {
         pushLog({
           kind: 'result',
           text: event.text,
           meta: `${event.steps} step(s) · ${event.calls} call(s)`
         })
+        window.api.doer.setPillText(event.text, voiceEnabledRef.current ? 0 : 6500)
+        void window.api.doer.getStatus().then((s) => {
+          setCalls(s.sessionCalls)
+          setTokens(s.sessionTokens)
+        })
         void speakText(event.text, event.lang)
       } else if (event.type === 'error') {
         pushLog({ kind: 'error', text: event.text })
+        window.api.doer.setPillText(event.text, 5000)
+        void window.api.doer.getStatus().then((s) => {
+          setCalls(s.sessionCalls)
+          setTokens(s.sessionTokens)
+        })
       }
     })
 
@@ -376,6 +406,10 @@ function App(): React.JSX.Element {
 
     void window.api.doer.getFloatingEnabled().then((enabled) => {
       setFloatingEnabled(enabled)
+    })
+
+    void window.api.doer.getFollowWindow().then((enabled) => {
+      setFollowWindow(enabled)
     })
 
     return () => {
@@ -437,13 +471,51 @@ function App(): React.JSX.Element {
     }
   }, [feedView])
 
+  const combineVoiceAndText = (voiceText: string, extraText: string): string => {
+    const voice = voiceText.trim()
+    const extra = extraText.trim()
+    if (voice && extra) return `${voice}\n\n${extra}`
+    return voice || extra
+  }
+
+  const submitVoiceRecording = (extraText?: string): void => {
+    const fromPill = (extraText ?? '').trim()
+    const fromMain = inputRef.current.trim()
+    const chosen = fromPill || fromMain
+    pendingExtraTextRef.current = chosen
+    clearMainInputAfterVoiceRef.current = !fromPill && Boolean(fromMain)
+
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      cancelVoiceRef.current = false
+      window.api.doer.setPillMode('transcribing')
+      recorderRef.current.stop()
+      return
+    }
+    if (chosen) {
+      pendingExtraTextRef.current = ''
+      if (clearMainInputAfterVoiceRef.current) {
+        clearMainInputAfterVoiceRef.current = false
+        setInput('')
+      }
+      void runCommand(chosen)
+    }
+  }
+
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
+    if (recording) {
+      submitVoiceRecording(input)
+      return
+    }
     await runCommand(input)
   }
 
   const handleMicToggle = async (): Promise<void> => {
     if (recording) {
+      // Mic button mutes & cancels the buffer without sending. Only Send/Run sends voice + text.
+      cancelVoiceRef.current = true
+      pendingExtraTextRef.current = ''
+      clearMainInputAfterVoiceRef.current = false
       recorderRef.current?.stop()
       return
     }
@@ -462,13 +534,44 @@ function App(): React.JSX.Element {
       }
 
       recorder.onstop = async () => {
+        if (levelTimerRef.current !== null) {
+          window.clearInterval(levelTimerRef.current)
+          levelTimerRef.current = null
+        }
+        if (audioCtxRef.current) {
+          void audioCtxRef.current.close().catch(() => {})
+          audioCtxRef.current = null
+        }
+        window.api.doer.setPillLevel(0)
         stream.getTracks().forEach((t) => t.stop())
         recorderRef.current = null
         setRecording(false)
+        if (cancelVoiceRef.current) {
+          cancelVoiceRef.current = false
+          pendingExtraTextRef.current = ''
+          clearMainInputAfterVoiceRef.current = false
+          chunksRef.current = []
+          window.api.doer.setPillMode('idle')
+          pushLog({ kind: 'status', text: 'Recording cancelled.' })
+          return
+        }
+        const extraText = pendingExtraTextRef.current
+        const clearMainInput = clearMainInputAfterVoiceRef.current
+        pendingExtraTextRef.current = ''
+        clearMainInputAfterVoiceRef.current = false
         const blob = new Blob(chunksRef.current, { type: mimeType })
-        if (blob.size < 500) return
+        if (blob.size < 500) {
+          if (extraText.trim()) {
+            if (clearMainInput) setInput('')
+            await runCommand(extraText.trim())
+          } else {
+            window.api.doer.setPillMode('idle')
+          }
+          return
+        }
 
         setTranscribing(true)
+        window.api.doer.setPillMode('transcribing')
         pushLog({ kind: 'status', text: 'Transcribing with Saaras v4...' })
         try {
           const bytes = new Uint8Array(await blob.arrayBuffer())
@@ -477,12 +580,19 @@ function App(): React.JSX.Element {
             mimeType,
             languageRef.current
           )
-          if (!transcript) {
+          const combined = combineVoiceAndText(transcript ?? '', extraText)
+          if (!combined) {
+            window.api.doer.setPillMode('idle')
             pushLog({ kind: 'status', text: 'Could not hear a command. Try again.' })
             return
           }
-          await runCommand(transcript, languageCode)
+          if (clearMainInput) setInput('')
+          await runCommand(combined, languageCode)
         } catch (err) {
+          window.api.doer.setPillMode('error')
+          window.setTimeout(() => {
+            if (!audioRef.current) window.api.doer.setPillMode('idle')
+          }, 3000)
           pushLog({
             kind: 'error',
             text: `Saaras STT: ${err instanceof Error ? err.message : String(err)}`
@@ -494,15 +604,89 @@ function App(): React.JSX.Element {
 
       recorderRef.current = recorder
       recorder.start()
+      try {
+        const audioCtx = new AudioContext()
+        const src = audioCtx.createMediaStreamSource(stream)
+        const analyser = audioCtx.createAnalyser()
+        analyser.fftSize = 256
+        src.connect(analyser)
+        const buf = new Uint8Array(analyser.frequencyBinCount)
+        audioCtxRef.current = audioCtx
+        levelTimerRef.current = window.setInterval(() => {
+          analyser.getByteTimeDomainData(buf)
+          let sum = 0
+          for (let i = 0; i < buf.length; i++) {
+            const v = (buf[i] - 128) / 128
+            sum += v * v
+          }
+          const rms = Math.sqrt(sum / buf.length)
+          window.api.doer.setPillLevel(Math.min(1, rms * 3.8))
+        }, 70)
+      } catch {
+        // Optional live amplitude — ambient waveform still runs.
+      }
       setRecording(true)
-      pushLog({ kind: 'status', text: 'Listening... click Mic again to stop.' })
+      window.api.doer.setPillMode('listening')
+      pushLog({
+        kind: 'status',
+        text: 'Listening... click Send/Run to send (voice + any text below), or Mic to cancel.'
+      })
     } catch (err) {
+      window.api.doer.setPillMode('error')
+      window.setTimeout(() => window.api.doer.setPillMode('idle'), 3000)
       pushLog({
         kind: 'error',
         text: `Microphone error: ${err instanceof Error ? err.message : String(err)}`
       })
     }
   }
+
+  const handleMicToggleRef = useRef<() => Promise<void>>(handleMicToggle)
+  handleMicToggleRef.current = handleMicToggle
+  const submitVoiceRef = useRef<(extraText?: string) => void>(submitVoiceRecording)
+  submitVoiceRef.current = submitVoiceRecording
+
+  // Keep floating Doer Bot colors synchronized with every live app state.
+  useEffect(() => {
+    if (recording) {
+      window.api.doer.setPillMode('listening')
+      window.api.doer.setPillText('Listening…')
+    } else if (transcribing) {
+      window.api.doer.setPillMode('transcribing')
+      window.api.doer.setPillText('Transcribing…')
+    } else if (approval) {
+      window.api.doer.setPillMode('approval')
+      window.api.doer.setPillText(`Approval needed: ${approval.title}`)
+    } else if (running) {
+      window.api.doer.setPillMode('running')
+    } else if (!audioRef.current) {
+      window.api.doer.setPillMode('idle')
+    }
+  }, [recording, transcribing, running, approval])
+
+  useEffect(() => {
+    const offToggle = window.api.doer.onToggleVoice(() => {
+      void handleMicToggleRef.current()
+    })
+    const offCancel = window.api.doer.onCancelVoice(() => {
+      if (recorderRef.current && recorderRef.current.state === 'recording') {
+        cancelVoiceRef.current = true
+        pendingExtraTextRef.current = ''
+        clearMainInputAfterVoiceRef.current = false
+        recorderRef.current.stop()
+      } else {
+        window.api.doer.setPillMode('idle')
+      }
+    })
+    const offSubmit = window.api.doer.onSubmitVoice((text?: string) => {
+      submitVoiceRef.current(text)
+    })
+    return () => {
+      offToggle()
+      offCancel()
+      offSubmit()
+    }
+  }, [])
 
   const handleStop = async (): Promise<void> => {
     stopAudio()
@@ -657,6 +841,27 @@ function App(): React.JSX.Element {
                     <span className="doer-switch-thumb" />
                   </button>
                 </div>
+
+                <div className="doer-settings-row">
+                  <div>
+                    <div className="doer-settings-label">Follow working window</div>
+                    <div className="doer-setting-hint">Jump to active tab/workspace once per task</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={followWindow}
+                    aria-label="Toggle follow working window"
+                    className={`doer-switch ${followWindow ? 'doer-switch--on' : ''}`}
+                    onClick={() => {
+                      const next = !followWindow
+                      setFollowWindow(next)
+                      void window.api.doer.setFollowWindow(next)
+                    }}
+                  >
+                    <span className="doer-switch-thumb" />
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -675,8 +880,8 @@ function App(): React.JSX.Element {
           }`}
           onClick={handleMicToggle}
           disabled={running || transcribing}
-          title={recording ? 'Stop listening & run' : 'Speak command (Saaras v4)'}
-          aria-label={recording ? 'Stop listening' : 'Start voice command'}
+          title={recording ? 'Cancel recording (do not send)' : 'Speak command (Saaras v4)'}
+          aria-label={recording ? 'Cancel recording' : 'Start voice command'}
         >
           {recording ? <StopIcon /> : transcribing ? '…' : <MicIcon />}
         </button>
@@ -685,8 +890,12 @@ function App(): React.JSX.Element {
           className="doer-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder='Speak or type: "Check disk space" or Hinglish...'
-          disabled={running || recording || transcribing}
+          placeholder={
+            recording
+              ? 'Optional text/paste to send below voice...'
+              : 'Speak or type: "Check disk space" or Hinglish...'
+          }
+          disabled={running || transcribing}
         />
 
         {running ? (
@@ -702,9 +911,10 @@ function App(): React.JSX.Element {
           <button
             type="submit"
             className="doer-btn doer-btn-run"
-            disabled={!input.trim() || recording || transcribing}
+            disabled={(!input.trim() && !recording) || transcribing}
+            title={recording ? 'Send voice input + any text below it' : 'Run command'}
           >
-            Run
+            {recording ? 'Send' : 'Run'}
           </button>
         )}
       </form>

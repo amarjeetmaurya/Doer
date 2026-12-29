@@ -32,6 +32,9 @@ const doer = {
   getFloatingEnabled: (): Promise<boolean> => ipcRenderer.invoke('doer:get-floating-enabled'),
   setFloatingEnabled: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke('doer:set-floating-enabled', enabled),
+  getFollowWindow: (): Promise<boolean> => ipcRenderer.invoke('doer:get-follow-window'),
+  setFollowWindow: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('doer:set-follow-window', enabled),
   setFloatingExpanded: (expanded: boolean): Promise<void> =>
     ipcRenderer.invoke('doer:floating-expand', expanded),
   moveFloatingBy: (dx: number, dy: number): Promise<void> =>
@@ -61,7 +64,21 @@ const doer = {
     const listener = (): void => callback()
     ipcRenderer.on('doer:toggle-voice', listener)
     return () => ipcRenderer.removeListener('doer:toggle-voice', listener)
-  }
+  },
+  onCancelVoice: (callback: () => void): (() => void) => {
+    const listener = (): void => callback()
+    ipcRenderer.on('doer:cancel-voice', listener)
+    return () => ipcRenderer.removeListener('doer:cancel-voice', listener)
+  },
+  onSubmitVoice: (callback: (text?: string) => void): (() => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, text?: string): void => callback(text)
+    ipcRenderer.on('doer:submit-voice', listener)
+    return () => ipcRenderer.removeListener('doer:submit-voice', listener)
+  },
+  setPillMode: (mode: string): void => ipcRenderer.send('doer:pill-mode', mode),
+  setPillLevel: (level: number): void => ipcRenderer.send('doer:pill-level', level),
+  setPillText: (text: string, autoHideMs?: number): void =>
+    ipcRenderer.send('doer:pill-text', { text, autoHideMs })
 }
 
 const api = { doer }

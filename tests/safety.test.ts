@@ -59,4 +59,11 @@ describe('checkIrreversibleAction & checkClickAction', () => {
     assert.equal(checkClickAction('user@example.com', 'https://example.com/contact').needsApproval, false)
     assert.equal(checkClickAction('Next track', 'https://open.spotify.com').needsApproval, false)
   })
+
+  it('allows prompt send on AI chat sites while keeping approval on messaging apps and destructive actions', () => {
+    assert.equal(checkClickAction('Send message', 'https://chatgpt.com/').needsApproval, false)
+    assert.equal(checkClickAction('Send prompt', 'https://claude.ai/new').needsApproval, false)
+    assert.equal(checkClickAction('Send message', 'https://discord.com/channels/1/2').needsApproval, true)
+    assert.equal(checkClickAction('Delete chat', 'https://chatgpt.com/').needsApproval, true)
+  })
 })

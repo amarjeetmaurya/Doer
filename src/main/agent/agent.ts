@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import { SarvamClient, type ChatMessage } from '../ai/sarvam'
 import { ChromeBridge } from '../browser/chrome-bridge'
 import { BrowserGlow } from '../browser/overlay'
@@ -9,6 +8,7 @@ import { AtspiClient } from '../desktop/atspi'
 import { matchFastPath, rememberFastPath } from './fastpath'
 import { buildSystemPrompt } from './prompt'
 import { getSiteHints } from './skills/hints'
+import { getExcalidrawContext } from './skills/excalidraw-scene'
 import {
   runMediaControl,
   runMediaPlay,
@@ -31,6 +31,7 @@ import {
   FinishSchema,
   TOOLS,
   executeTool,
+  spawnDetached,
   type ApprovalHandler
 } from './tools'
 
@@ -181,6 +182,28 @@ export class DoerAgent {
   }
 
   private lastTaskUrl = ''
+  private followWorkWindow = false
+  private focusedWindowThisRun = false
+
+  setFollowWorkWindow(enabled: boolean): void {
+    this.followWorkWindow = enabled
+  }
+
+  getFollowWorkWindow(): boolean {
+    return this.followWorkWindow
+  }
+
+  private async focusBrowserOnce(reason = 'browser'): Promise<void> {
+    if (!this.followWorkWindow || this.focusedWindowThisRun) return
+    if (!this.bridge.isConnected()) return
+    this.focusedWindowThisRun = true
+    try {
+      const res = await this.bridge.focusWindow()
+      logLine('focus', `reason=${reason} focused=${res?.focused ?? false} windowId=${res?.windowId ?? 'none'}`)
+    } catch (err) {
+      logLine('focus', `reason=${reason} ERROR ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
 
   private get activeBrowser(): BrowserController | ChromeBridge {
     return this.bridge.isConnected() ? this.bridge : this.browser
@@ -209,6 +232,7 @@ export class DoerAgent {
     languagePref: LanguagePreference = 'auto'
   ): Promise<string> {
     this.stop(false)
+    this.focusedWindowThisRun = false
     const ac = new AbortController()
     this.abortController = ac
     const startCalls = this.sarvam.sessionCalls
@@ -455,6 +479,7 @@ export class DoerAgent {
         }
         if (fast.kind === 'media_play') {
           await this.glow.show(this.activeBrowser, 'active')
+          await this.focusBrowserOnce('start:fastpath:media_play')
           const res = await runMediaPlay(
             this.activeBrowser,
             { query: fast.query, platform: fast.platform },
@@ -468,6 +493,7 @@ export class DoerAgent {
         }
         if (fast.kind === 'media_control') {
           await this.glow.show(this.activeBrowser, 'active')
+          await this.focusBrowserOnce('start:fastpath:media_control')
           const res = await runMediaControl(
             this.activeBrowser,
             { action: fast.action as MediaControlAction, platform: fast.platform as MediaPlatformArg },
@@ -499,8 +525,10 @@ export class DoerAgent {
           if (!/^[a-zA-Z0-9._-]+$/.test(fast.command)) {
             throw new Error(`Blocked invalid cached app executable: "${fast.command}"`)
           }
-          const child = spawn(fast.command, [], { detached: true, stdio: 'ignore', shell: false })
-          child.unref()
+          const launch = await spawnDetached(fast.command)
+          if (!launch.ok) {
+            throw new Error(`Failed to launch "${fast.command}": ${launch.error}`)
+          }
           onEvent?.({ type: 'status', text: `↳ open_app: Launched "${fast.command}"` })
           onEvent?.({ type: 'result', text: fast.reply, steps: 1, calls: 0, tokens: 0, lang: 'hi-IN' })
           return fast.reply
@@ -536,10 +564,11 @@ export class DoerAgent {
         const isWhatsapp = lowerUrl.includes('web.whatsapp.com')
         const isSpotify = lowerUrl.includes('open.spotify.com')
         const isGdrive = lowerUrl.includes('drive.google.com')
+        const isExcalidraw = lowerUrl.includes('excalidraw.com')
         if (isDiscord) {
           // On Discord, skip dumping 80 noisy DOM IDs so chat requests reliably use our
           // deterministic, approval-gated discord_* skills; non-chat requests can still call browser_snapshot.
-          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(For reading/opening/sending Discord chats, use run_skill: discord_open_channel, discord_send_channel, discord_open_dm, discord_send_dm, or discord_read_latest — do NOT guess raw chat/server IDs. For non-chat pages like User Settings, Profile, or Voice, call browser_snapshot first and navigate normally.)\n\n`
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(For reading/opening/sending Discord chats, use run_skill: discord_open_channel, discord_send_channel, discord_open_dm, discord_send_dm, or discord_read_latest — always pass { server?, channel?, person? } when the user names one; never pass {} if they asked for a different channel. For non-chat pages like User Settings, Profile, or Voice, call browser_snapshot first and navigate normally.)\n\n`
           logLine('context', `DISCORD_SLIM url=${snap.url}`)
         } else if (isWhatsapp) {
           initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(For reading/opening/sending WhatsApp chats, use run_skill: whatsapp_read_latest, whatsapp_open_chat, or whatsapp_send_message — do NOT guess raw chat IDs or scroll the chat list. For non-chat pages like Profile, Settings, Status, or Calls, call browser_snapshot first and navigate normally.)\n\n`
@@ -548,8 +577,12 @@ export class DoerAgent {
           initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Spotify, use run_skill: media_play or media_control with platform: "spotify" — do NOT click random play buttons blindly or claim a song is playing without verified playback state.)\n\n`
           logLine('context', `SPOTIFY_SLIM url=${snap.url}`)
         } else if (isGdrive) {
-          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Google Drive, use run_skill: gdrive_list_files or gdrive_open_file — single-clicking rows only selects them, never guess /file/d/<filename> URLs, and do NOT click More actions/Download to open a file.)\n\n`
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n(On Google Drive, call run_skill("gdrive_list_files", { query?, view? }) or run_skill("gdrive_open_file", { query }) — never call them as top-level tools. Single-clicking rows only selects them, never guess /file/d/<filename> URLs, and do NOT click More actions/Download to open a file.)\n\n`
           logLine('context', `GDRIVE_SLIM url=${snap.url}`)
+        } else if (isExcalidraw) {
+          const sceneCtx = await getExcalidrawContext(this.bridge)
+          initialContext = `[Current active browser tab: "${snap.title}" — ${snap.url}]\n${sceneCtx}\n(Use run_skill: excalidraw_clear, excalidraw_list_shapes, excalidraw_draw, excalidraw_connect, excalidraw_write, excalidraw_mermaid, or excalidraw_style — do NOT scroll the page or click raw toolbar button IDs.)\n\n`
+          logLine('context', `EXCALIDRAW_SLIM url=${snap.url} ${sceneCtx.split('\n')[0]}`)
         } else {
           const formatted = this.bridge.formatSnapshot(snap).slice(0, MAX_OUTPUT_CHARS)
           initialContext = `[Current active browser tab]\n${formatted}\n\n`
@@ -689,11 +722,31 @@ export class DoerAgent {
             }
           }
 
+          if (!this.bridge.isConnected() && (name.startsWith('browser_') || name === 'run_skill')) {
+            const msg =
+              'Doer Bridge extension is not connected. Please open Chrome/Brave with Doer Bridge enabled instead of launching a separate logged-out browser.'
+            logLine('guard', 'BRIDGE_DISCONNECTED blocked Playwright fallback')
+            onEvent?.({ type: 'status', text: '↳ guard: Doer Bridge disconnected' })
+            messages.push({ role: 'tool', tool_call_id: call.id, name, content: msg })
+            continue
+          }
+
           if (BROWSER_GLOW_TOOLS.has(name)) {
             usedBrowser = true
             await this.glow.show(this.activeBrowser, 'active')
           } else if (this.glow.isShowing()) {
             await this.glow.clear(this.activeBrowser)
+          }
+
+          // Focus right away when calling a skill/open tool so the user sees it work live
+          // instead of waiting until the end of a long media_play / diagram run (once per command).
+          if (
+            name === 'browser_open' ||
+            name === 'browser_new_tab' ||
+            name === 'browser_switch_tab' ||
+            name === 'run_skill'
+          ) {
+            await this.focusBrowserOnce(`start:${name}`)
           }
 
           const prevClickUrl = name === 'browser_click' ? lastOpenedUrl : ''
@@ -708,10 +761,15 @@ export class DoerAgent {
               setLastUrl: (u) => {
                 lastOpenedUrl = u
                 if (/^https?:\/\//i.test(u)) this.lastTaskUrl = u
-              }
+              },
+              bridgeConnected: this.bridge.isConnected()
             })
           } catch (err) {
             output = `ERROR: ${err instanceof Error ? err.message : String(err)}`
+          }
+
+          if (BROWSER_GLOW_TOOLS.has(name)) {
+            await this.focusBrowserOnce(name)
           }
 
           if (name === 'browser_read_text' && lastOpenedUrl) {

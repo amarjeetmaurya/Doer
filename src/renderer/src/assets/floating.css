@@ -62,28 +62,47 @@ body.floating-mode #root {
 
 .fo-dock {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 6px;
-  height: 48px;
-  padding: 0 7px 0 6px;
-  border-radius: 16px;
-  background: var(--fo-bg);
-  border: 1px solid rgba(var(--fo-tone-rgb), 0.36);
-  box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.46),
-    0 0 0 1px rgba(var(--fo-tone-rgb), 0.12),
-    0 0 16px rgba(var(--fo-tone-rgb), 0.18);
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   color: var(--fo-ink);
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
   box-sizing: border-box;
   -webkit-app-region: drag;
-  transition:
-    border-color 180ms ease,
-    box-shadow 220ms ease;
 }
 
 .fo-dock--idle {
   width: auto;
+  height: auto;
+  padding: 0;
+  gap: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.fo-dock--idle .fo-grip {
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.fo-dock--idle .fo-orb {
+  width: 72px;
+  height: 58px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  -webkit-app-region: drag;
 }
 
 .fo-dock--expanded {
@@ -115,20 +134,17 @@ body.floating-mode #root {
 
 .fo-orb {
   position: relative;
-  width: 36px;
-  height: 36px;
+  width: 88px;
+  height: 70px;
   flex-shrink: 0;
   border: none;
   padding: 0;
-  border-radius: 12px;
+  border-radius: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: radial-gradient(
-    circle at 35% 30%,
-    rgba(var(--fo-tone-rgb), 0.32),
-    rgba(var(--fo-tone-rgb), 0.1) 70%
-  );
+  background: transparent;
+  box-shadow: none;
   color: var(--fo-tone);
   cursor: pointer;
   -webkit-app-region: no-drag;
@@ -145,6 +161,7 @@ body.floating-mode #root {
 }
 
 .fo-orb-ring {
+  display: none;
   position: absolute;
   inset: 0;
   border-radius: inherit;
@@ -156,6 +173,7 @@ body.floating-mode #root {
 .fo-mode-running .fo-orb-ring,
 .fo-mode-transcribing .fo-orb-ring,
 .fo-mode-approval .fo-orb-ring {
+  display: none;
   animation: fo-breathe 1.6s ease-in-out infinite;
 }
 

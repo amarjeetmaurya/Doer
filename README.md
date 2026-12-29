@@ -16,7 +16,7 @@ Speak or type in **English, Hinglish, or 10 Indian languages**, and Doer operate
 [![Linux Wayland](https://img.shields.io/badge/OS-Linux_%C2%B7_KDE_Wayland-2e6650?style=flat-square)](#quick-setup)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square)](tsconfig.node.json)
 [![Electron](https://img.shields.io/badge/Electron-44-47848f?style=flat-square)](package.json)
-[![Tests](https://img.shields.io/badge/tests-46_passing-16a34a?style=flat-square)](#scripts)
+[![Tests](https://img.shields.io/badge/tests-59_passing-16a34a?style=flat-square)](#scripts)
 
 </div>
 
@@ -32,11 +32,13 @@ Speak or type in **English, Hinglish, or 10 Indian languages**, and Doer operate
 
 ## What Doer Can Do
 
+- **Native Wayland floating bot** — GTK4 layer-shell overlay (`worker/floating_pill.py`) with live mic waveform morph, combined voice + typed input, right-side speech bubble, speaking mouth animation, and inline approval cards
+- **Excalidraw live canvas** — camera-aware (`localStorage` + viewport zoom/scroll) Mermaid-to-Excalidraw diagrams, styled text, color/stroke/fill restyling, and 1-step clear
 - **Media control** — play, pause, skip, seek, and mute across Spotify, YouTube Music, and YouTube (with background-tab detection)
 - **Files & docs** — search, open, and read Google Drive folders, text files, Google Docs, and videos
-- **Messaging** — read, open, and send messages on Discord and WhatsApp Web with approval prompts
+- **Messaging** — switch channels, extract announcement links, react, reply, and delete on Discord & WhatsApp Web (with server/channel approval prompts)
 - **Fast local actions** — instant 0-token handling for everyday commands (scroll, back/forward, tabs, skip ad, open apps)
-- **Browser & desktop** — works inside your logged-in Brave/Chrome (with a subtle edge glow) and controls native Linux apps via AT-SPI2
+- **Browser & desktop** — works inside your logged-in Brave/Chrome (with a Doer ghost cursor, optional *Follow working window* focus jump, and edge glow) and controls native Linux apps via AT-SPI2
 
 ---
 
@@ -216,15 +218,16 @@ doer/
 ├── src/
 │   ├── main/
 │   │   ├── agent/           # Agent runner, prompt, fast-path, tools, safety
-│   │   │   └── skills/      # Media (Spotify/YT/YT Music), GDrive, Discord, WhatsApp
+│   │   │   └── skills/      # Media (Spotify/YT/YT Music), GDrive, Discord, WhatsApp, Excalidraw
 │   │   ├── browser/         # ChromeBridge, Playwright fallback, snapshot, edge glow
 │   │   ├── core/            # Logger, safety guardrails, config
+│   │   ├── desktop/         # AT-SPI2 client & GTK4 floating pill worker
 │   │   └── index.ts         # Electron main process, tray, hotkeys, IPC
 │   ├── preload/             # Context-isolated IPC bridge
 │   ├── renderer/src/        # React UI (App, Live Preview, Settings, FloatingOrb)
 │   └── shared/              # Shared IPC types
-├── tests/                   # 46 zero-dependency unit tests (node --test)
-└── worker/                  # Python AT-SPI2 desktop accessibility helper
+├── tests/                   # 59 zero-dependency unit tests (node --test)
+└── worker/                  # Python AT-SPI2 helper & GTK4 Wayland floating bot
 ```
 
 ---
@@ -233,7 +236,7 @@ doer/
 
 ```bash
 pnpm dev        # Run in development mode
-pnpm test       # Run 46 zero-dependency unit tests (node --test)
+pnpm test       # Run 59 zero-dependency unit tests (node --test)
 pnpm typecheck  # Type-check main, preload, and renderer
 pnpm lint       # Run ESLint
 pnpm build      # Type-check and build production bundles
@@ -251,4 +254,4 @@ pnpm build      # Type-check and build production bundles
 
 ## License
 
-Originally started during the Sarvam Year-End Hackathon 2026. If you find Doer useful, consider giving it a ⭐ **star**.
+Built for the **Sarvam Year-End Hackathon 2026 — Resolution 05 (Stop Procrastinating)**. If you find Doer useful, consider giving it a ⭐ **star**.

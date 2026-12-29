@@ -14,24 +14,42 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { DoerAgent, type AgentEvent } from './agent/agent'
+import { PillWorker } from './desktop/pill-worker'
 import {
   isLanguagePreference,
   normalizeLanguageCode,
   type LanguagePreference
 } from '../shared/languages'
 
-const FLOATING_IDLE_W = 122
-const FLOATING_IDLE_H = 66
+const FLOATING_IDLE_W = 126
+const FLOATING_IDLE_H = 110
 const FLOATING_EXPANDED_W = 392
-const FLOATING_EXPANDED_H = 66
+const FLOATING_EXPANDED_H = 136
 
 const agent = new DoerAgent()
 let mainWindow: BrowserWindow | null = null
 let floatingWindow: BrowserWindow | null = null
+let pillWorker: PillWorker | null = null
+let pillResetTimer: NodeJS.Timeout | null = null
+
+function setPillModeState(mode: Parameters<PillWorker['setMode']>[0], resetAfterMs?: number): void {
+  if (pillResetTimer) {
+    clearTimeout(pillResetTimer)
+    pillResetTimer = null
+  }
+  pillWorker?.setMode(mode)
+  if (resetAfterMs && resetAfterMs > 0) {
+    pillResetTimer = setTimeout(() => {
+      pillResetTimer = null
+      pillWorker?.setMode('idle')
+    }, resetAfterMs)
+  }
+}
 let tray: Tray | null = null
 let isQuitting = false
 let floatingExpanded = false
 let floatingEnabled = true
+let followWorkWindow = false
 let approvalCounter = 1
 const pendingApprovals = new Map<number, (approved: boolean) => void>()
 
@@ -39,23 +57,44 @@ function uiSettingsPath(): string {
   return join(app.getPath('userData'), 'doer-ui-settings.json')
 }
 
-function loadFloatingEnabled(): boolean {
+function loadUiSettings(): { floatingOrbEnabled: boolean; followWorkWindow: boolean } {
   try {
     const file = uiSettingsPath()
-    if (!existsSync(file)) return true
-    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as { floatingOrbEnabled?: unknown }
-    return typeof parsed.floatingOrbEnabled === 'boolean' ? parsed.floatingOrbEnabled : true
+    if (!existsSync(file)) return { floatingOrbEnabled: true, followWorkWindow: false }
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as {
+      floatingOrbEnabled?: unknown
+      followWorkWindow?: unknown
+    }
+    return {
+      floatingOrbEnabled: typeof parsed.floatingOrbEnabled === 'boolean' ? parsed.floatingOrbEnabled : true,
+      followWorkWindow: typeof parsed.followWorkWindow === 'boolean' ? parsed.followWorkWindow : false
+    }
   } catch {
-    return true
+    return { floatingOrbEnabled: true, followWorkWindow: false }
   }
 }
 
-function saveFloatingEnabled(enabled: boolean): void {
+function loadFloatingEnabled(): boolean {
+  const s = loadUiSettings()
+  followWorkWindow = s.followWorkWindow
+  agent.setFollowWorkWindow(s.followWorkWindow)
+  return s.floatingOrbEnabled
+}
+
+function saveUiSettings(): void {
   try {
-    writeFileSync(uiSettingsPath(), JSON.stringify({ floatingOrbEnabled: enabled }, null, 2), 'utf-8')
+    writeFileSync(
+      uiSettingsPath(),
+      JSON.stringify({ floatingOrbEnabled: floatingEnabled, followWorkWindow }, null, 2),
+      'utf-8'
+    )
   } catch {
     // Non-fatal: runtime state still updates.
   }
+}
+
+function saveFloatingEnabled(_enabled: boolean): void {
+  saveUiSettings()
 }
 
 function broadcast(channel: string, payload?: unknown): void {
@@ -75,16 +114,20 @@ function resolveApproval(id: number, approved: boolean): void {
   if (!resolve) return
   pendingApprovals.delete(id)
   broadcast('doer:approval-resolved', id)
+  pillWorker?.clearApproval(id)
   resolve(Boolean(approved))
 }
 
 function requestApproval(title: string, detail: string): Promise<boolean> {
   const hasAny =
     (mainWindow && !mainWindow.isDestroyed()) ||
-    (floatingWindow && !floatingWindow.isDestroyed())
+    (floatingWindow && !floatingWindow.isDestroyed()) ||
+    Boolean(pillWorker?.isRunning())
   if (!hasAny) return Promise.resolve(false)
   const id = approvalCounter++
   broadcast('doer:approval', { id, title, detail })
+  pillWorker?.showApproval(id, title, detail)
+  setPillModeState('approval')
   return new Promise<boolean>((resolve) => {
     pendingApprovals.set(id, resolve)
   })
@@ -117,20 +160,82 @@ function applyFloatingPin(win: BrowserWindow): void {
   win.setAlwaysOnTop(true, 'screen-saver')
 }
 
+function startFloatingOrb(): void {
+  if (!pillWorker) {
+    pillWorker = new PillWorker((ev) => {
+      if (ev.action === 'toggle_main' || ev.action === 'open_main') {
+        toggleMainWindow()
+      } else if (ev.action === 'toggle_voice') {
+        mainWindow?.webContents.send('doer:toggle-voice')
+      } else if (ev.action === 'submit_voice') {
+        setPillModeState('transcribing')
+        mainWindow?.webContents.send('doer:submit-voice', ev.text ?? '')
+      } else if (ev.action === 'cancel_voice') {
+        mainWindow?.webContents.send('doer:cancel-voice')
+        agent.stop()
+        setPillModeState('idle')
+        pillWorker?.setText('')
+      } else if (ev.action === 'approval_response' && typeof ev.id === 'number') {
+        resolveApproval(ev.id, Boolean(ev.approved))
+      } else if (ev.action === 'run_text' && ev.text?.trim()) {
+        const text = ev.text.trim()
+        setPillModeState('running')
+        pillWorker?.setText('Thinking…')
+        void agent
+          .run(
+            text,
+            (event: AgentEvent) => {
+              broadcast('doer:event', event)
+              if (event.type === 'result') {
+                setPillModeState('done', 3500)
+                pillWorker?.setText(event.text, 6500)
+              } else if (event.type === 'error') {
+                setPillModeState('error', 4000)
+                pillWorker?.setText(event.text, 5000)
+              } else if (event.type === 'status') {
+                setPillModeState('running')
+                pillWorker?.setText(event.text)
+              } else if (event.type === 'step') {
+                setPillModeState('running')
+                pillWorker?.setText(event.tool)
+              }
+            },
+            requestApproval
+          )
+          .catch((err) => {
+            setPillModeState('error', 4000)
+            pillWorker?.setText(err instanceof Error ? err.message : String(err), 5000)
+          })
+      } else if (ev.action === 'stop') {
+        agent.stop()
+        setPillModeState('idle')
+        pillWorker?.setText('')
+      }
+    })
+  }
+  if (pillWorker.start()) {
+    return
+  }
+  if (!floatingWindow || floatingWindow.isDestroyed()) {
+    createFloatingWindow()
+  } else {
+    floatingWindow.show()
+    applyFloatingPin(floatingWindow)
+  }
+}
+
 function setFloatingEnabled(enabled: boolean): void {
   floatingEnabled = enabled
   saveFloatingEnabled(enabled)
   if (enabled) {
-    if (!floatingWindow || floatingWindow.isDestroyed()) {
-      createFloatingWindow()
-    } else {
-      floatingWindow.show()
-      applyFloatingPin(floatingWindow)
+    startFloatingOrb()
+  } else {
+    pillWorker?.stop()
+    if (floatingWindow && !floatingWindow.isDestroyed()) {
+      floatingExpanded = false
+      floatingWindow.destroy()
+      floatingWindow = null
     }
-  } else if (floatingWindow && !floatingWindow.isDestroyed()) {
-    floatingExpanded = false
-    floatingWindow.destroy()
-    floatingWindow = null
   }
   broadcast('doer:floating-enabled', enabled)
   rebuildTrayMenu()
@@ -377,6 +482,32 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
+  ipcMain.on('doer:pill-mode', (_ev, mode: string) => {
+    if (
+      mode === 'idle' ||
+      mode === 'listening' ||
+      mode === 'transcribing' ||
+      mode === 'running' ||
+      mode === 'approval' ||
+      mode === 'done' ||
+      mode === 'error'
+    ) {
+      setPillModeState(mode)
+    }
+  })
+
+  ipcMain.on('doer:pill-level', (_ev, level: number) => {
+    if (typeof level === 'number' && Number.isFinite(level)) {
+      pillWorker?.send({ type: 'level', level: Math.max(0, Math.min(1, level)) })
+    }
+  })
+
+  ipcMain.on('doer:pill-text', (_ev, payload: { text?: string; autoHideMs?: number }) => {
+    if (payload && typeof payload.text === 'string') {
+      pillWorker?.setText(payload.text, typeof payload.autoHideMs === 'number' ? payload.autoHideMs : 0)
+    }
+  })
+
   ipcMain.handle('doer:status', () => ({
     hasApiKey: agent.sarvam.hasApiKey(),
     sessionCalls: agent.sarvam.sessionCalls,
@@ -436,6 +567,13 @@ app.whenReady().then(() => {
     setFloatingEnabled(Boolean(enabled))
     return floatingEnabled
   })
+  ipcMain.handle('doer:get-follow-window', () => followWorkWindow)
+  ipcMain.handle('doer:set-follow-window', (_event, enabled: boolean) => {
+    followWorkWindow = Boolean(enabled)
+    agent.setFollowWorkWindow(followWorkWindow)
+    saveUiSettings()
+    return followWorkWindow
+  })
   ipcMain.handle('doer:floating-expand', (_event, expanded: boolean) => {
     setFloatingExpanded(Boolean(expanded))
   })
@@ -461,7 +599,7 @@ app.whenReady().then(() => {
   floatingEnabled = loadFloatingEnabled()
   createMainWindow()
   if (floatingEnabled) {
-    createFloatingWindow()
+    startFloatingOrb()
   }
   createTray()
   registerShortcuts()
@@ -469,7 +607,7 @@ app.whenReady().then(() => {
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow()
-      if (floatingEnabled) createFloatingWindow()
+      if (floatingEnabled) startFloatingOrb()
     } else {
       openMainWindow()
     }
@@ -479,6 +617,7 @@ app.whenReady().then(() => {
 app.on('before-quit', async () => {
   isQuitting = true
   globalShortcut.unregisterAll()
+  pillWorker?.stop()
   tray?.destroy()
   tray = null
   await agent.shutdown()

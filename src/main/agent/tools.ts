@@ -5,10 +5,61 @@ import type { ToolDefinition } from '../ai/sarvam'
 import { isSafeBrowserTarget, type BrowserDriver } from '../browser/snapshot'
 import type { AtspiClient } from '../desktop/atspi'
 import { checkClickAction, checkShellCommand } from '../core/safety'
-import { listSkillSummaries, runSkill } from './skills'
+import { SKILLS, listSkillSummaries, runSkill } from './skills'
 import { isValidDriveFileId } from './skills/gdrive'
 
+const AUTH_CLICK_RE = /\b(?:continue\s+with|sign\s+in|log\s+in|login|oauth|authorize)\b/i
+
+async function waitForPageSettled(
+  browser: BrowserDriver,
+  initial: Awaited<ReturnType<BrowserDriver['snapshot']>>,
+  timeoutMs: number
+): Promise<Awaited<ReturnType<BrowserDriver['snapshot']>>> {
+  let snap = initial
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const state = await browser
+      .evalInPage<{ ready: string; textLen: number }>(
+        '({ ready: document.readyState || "", textLen: ((document.body && document.body.innerText) || "").trim().length })'
+      )
+      .catch(() => null)
+    const hydrated = (snap.items.length >= 4 || (state?.textLen ?? 0) >= 80) && (!state || state.ready === 'complete')
+    if (hydrated) return snap
+    await new Promise((r) => setTimeout(r, 500))
+    try {
+      snap = await browser.snapshot()
+    } catch {
+      // Tab may be mid-navigation; keep waiting until deadline.
+    }
+  }
+  return snap
+}
+
 const execAsync = promisify(execCb)
+
+export function spawnDetached(command: string): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (res: { ok: boolean; error?: string }): void => {
+      if (settled) return
+      settled = true
+      resolve(res)
+    }
+    try {
+      const child = spawn(command, [], { detached: true, stdio: 'ignore', shell: false })
+      child.once('error', (err) => {
+        const code = (err as NodeJS.ErrnoException).code
+        done({ ok: false, error: code === 'ENOENT' ? 'ENOENT' : err.message })
+      })
+      child.once('spawn', () => {
+        child.unref()
+        done({ ok: true })
+      })
+    } catch (err) {
+      done({ ok: false, error: err instanceof Error ? err.message : String(err) })
+    }
+  })
+}
 
 export type ApprovalHandler = (tiokeytle: string, detail: string) => Promise<boolean>
 
@@ -299,6 +350,7 @@ export interface ToolContext {
   userCommand?: string
   getLastUrl: () => string
   setLastUrl: (url: string) => void
+  bridgeConnected?: boolean
 }
 
 function checkFakeYoutubeUrl(target: string): string | null {
@@ -343,12 +395,36 @@ function checkFakeDiscordUrl(target: string): string | null {
   }
 }
 
+function checkFakeProxyOrAuthUrl(target: string): string | null {
+  try {
+    const u = new URL(target.startsWith('http') ? target : `https://${target}`)
+    if (/^r\.jina\.ai$/i.test(u.hostname)) {
+      return `ERROR: Do NOT navigate to r.jina.ai proxy URLs. Open the real website directly and interact with the visible input/buttons via browser_snapshot and browser_type.`
+    }
+    if (/(^|\.)(?:chatgpt\.com|chat\.openai\.com)$/i.test(u.hostname)) {
+      if (/^\/api\/auth\//i.test(u.pathname) || /^\/chat\/(?:create|new)/i.test(u.pathname)) {
+        return `ERROR: Do NOT open "${u.pathname}" on ChatGPT. Open https://chatgpt.com/ and type directly into the visible "Chat with ChatGPT" textbox using browser_type (press_enter: true).`
+      }
+      if (/^\/c\/a?\d{6,}$/i.test(u.pathname)) {
+        return `ERROR: Do NOT invent fake ChatGPT conversation URLs ("${u.pathname}"). Open https://chatgpt.com/ and type into the visible textbox.`
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export async function executeTool(name: string, rawArgs: unknown, ctx: ToolContext): Promise<string> {
   const b = ctx.activeBrowser
   switch (name) {
     case 'browser_open': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target) ?? checkFakeDiscordUrl(target)
+      const fakeErr =
+        checkFakeYoutubeUrl(target) ??
+        checkFakeDriveUrl(target) ??
+        checkFakeDiscordUrl(target) ??
+        checkFakeProxyOrAuthUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.open(target)
       const prev = ctx.getLastUrl()
@@ -360,7 +436,11 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     }
     case 'browser_new_tab': {
       const { target } = BrowserOpenSchema.parse(rawArgs)
-      const fakeErr = checkFakeYoutubeUrl(target) ?? checkFakeDriveUrl(target) ?? checkFakeDiscordUrl(target)
+      const fakeErr =
+        checkFakeYoutubeUrl(target) ??
+        checkFakeDriveUrl(target) ??
+        checkFakeDiscordUrl(target) ??
+        checkFakeProxyOrAuthUrl(target)
       if (fakeErr) return fakeErr
       const snap = await b.newTab(target)
       ctx.setLastUrl(snap.url)
@@ -429,7 +509,19 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
         }
       }
       const prevUrl = meta?.url || ctx.getLastUrl()
-      const snap = await b.click(element_id)
+      const isAuthClick = AUTH_CLICK_RE.test(meta?.label ?? '')
+      let snap = await b.click(element_id)
+      const navigatedNow = Boolean(prevUrl && prevUrl !== snap.url)
+      if (isAuthClick) {
+        // Give OAuth / SSO redirects a moment to start and then wait for the landing SPA to hydrate.
+        if (!navigatedNow) {
+          await new Promise((r) => setTimeout(r, 1200))
+          snap = await b.snapshot().catch(() => snap)
+        }
+        snap = await waitForPageSettled(b, snap, 7000)
+      } else if (navigatedNow) {
+        snap = await waitForPageSettled(b, snap, 3500)
+      }
       ctx.setLastUrl(snap.url)
       const clickedLabel = meta?.label ? ` "${meta.label.slice(0, 80)}"` : ''
       const navigated = Boolean(prevUrl && prevUrl !== snap.url)
@@ -552,7 +644,7 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
     case 'open_app': {
       const { command } = CommandSchema.parse(rawArgs)
       const normalized = command.toLowerCase().trim()
-      if (BLOCKED_BROWSER_APPS.has(normalized)) {
+      if (BLOCKED_BROWSER_APPS.has(normalized) && ctx.bridgeConnected !== false) {
         return 'BLOCKED: Do not launch a separate browser app for web tasks. Use browser_open / browser_* tools instead.'
       }
       const resolved = APP_ALIASES[normalized] ?? command.trim()
@@ -566,8 +658,12 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           : false
         if (!ok) return 'CANCELLED: User did not approve launching that command.'
       }
-      const child = spawn(resolved, [], { detached: true, stdio: 'ignore', shell: false })
-      child.unref()
+      const launch = await spawnDetached(resolved)
+      if (!launch.ok) {
+        return launch.error === 'ENOENT'
+          ? `ERROR: App "${resolved}" was not found on this system. If it is a web app (like Excalidraw, YouTube, Discord, or ChatGPT), use browser_open or the matching run_skill instead of open_app.`
+          : `ERROR: Failed to launch "${resolved}": ${launch.error}`
+      }
       return `Launched "${resolved}".`
     }
     case 'shell_run': {
@@ -586,7 +682,21 @@ export async function executeTool(name: string, rawArgs: unknown, ctx: ToolConte
           .join('\n') || '(command completed with no output)'
       )
     }
-    default:
+    default: {
+      if (Object.prototype.hasOwnProperty.call(SKILLS, name)) {
+        const skillArgs = rawArgs && typeof rawArgs === 'object' ? (rawArgs as Record<string, unknown>) : {}
+        const res = await runSkill(name, skillArgs, {
+          browser: b,
+          onApproval: ctx.onApproval,
+          userCommand: ctx.userCommand
+        })
+        return res.ok
+          ? `SKILL OK: ${res.message}\n(Answer the user's question concisely using the result above via finish.)`
+          : res.message.startsWith('Wrong tool —')
+            ? `SKILL FAILED: ${res.message}`
+            : `SKILL FAILED: ${res.message}\n(If a visible server/channel list above clearly matches what the user meant, retry the skill ONCE with that exact name; otherwise call finish honestly — do NOT click randomly.)`
+      }
       return `ERROR: Unknown tool "${name}".`
+    }
   }
 }

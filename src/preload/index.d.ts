@@ -25,6 +25,8 @@ export interface DoerApi {
   openMainWindow: () => Promise<void>
   getFloatingEnabled: () => Promise<boolean>
   setFloatingEnabled: (enabled: boolean) => Promise<boolean>
+  getFollowWindow: () => Promise<boolean>
+  setFollowWindow: (enabled: boolean) => Promise<boolean>
   setFloatingExpanded: (expanded: boolean) => Promise<void>
   moveFloatingBy: (dx: number, dy: number) => Promise<void>
   getPreviewFrame: () => Promise<PreviewFrameResult>
@@ -33,6 +35,11 @@ export interface DoerApi {
   onApproval: (callback: (req: ApprovalRequest) => void) => () => void
   onApprovalResolved: (callback: (id: number) => void) => () => void
   onToggleVoice: (callback: () => void) => () => void
+  onCancelVoice: (callback: () => void) => () => void
+  onSubmitVoice: (callback: (text?: string) => void) => () => void
+  setPillMode: (mode: string) => void
+  setPillLevel: (level: number) => void
+  setPillText: (text: string, autoHideMs?: number) => void
 }
 
 declare global {

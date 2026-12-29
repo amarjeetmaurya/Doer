@@ -175,11 +175,14 @@ export interface BrowserDriver {
   listTabs(): Promise<{ active: number; tabs: BrowserTabInfo[] }>
   switchTab(tabId: number): Promise<BrowserSnapshot>
   closeTab(tabId?: number): Promise<{ closedId: number }>
+  focusWindow?(tabId?: number): Promise<{ focused: boolean; windowId?: number }>
   snapshot(): Promise<BrowserSnapshot>
   readText(): Promise<string>
   evalInPage<T = unknown>(expression: string): Promise<T>
   click(elementId: number): Promise<BrowserSnapshot>
   rightClick?(elementId: number): Promise<void>
+  drag?(x1: number, y1: number, x2: number, y2: number, steps?: number): Promise<void>
+  clickAt?(x: number, y: number, text?: string, clickCount?: number): Promise<void>
   type(elementId: number, text: string, pressEnter?: boolean): Promise<BrowserSnapshot>
   pressKey(key: string): Promise<BrowserSnapshot>
   scroll(direction?: 'down' | 'up', amount?: number): Promise<BrowserSnapshot>

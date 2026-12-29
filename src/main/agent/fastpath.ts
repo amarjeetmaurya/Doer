@@ -296,7 +296,7 @@ export function matchFastPath(rawCommand: string): FastPathAction | null {
   // 4b. Hybrid 0-token text-match click (falls back to Sarvam 105B if ambiguous or not found).
   if (
     !/\d+:\d+/.test(cmd) &&
-    !/\b(first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad|live|right now|rn|sec|secs|second|seconds|min|mins|minute|minutes|drag|seek|jump|skip|start|from)\b/i.test(cmd)
+    !/\b(and|first|second|third|last|best|top|popular|latest|newest|oldest|then|and then|baad|live|right now|rn|sec|secs|second|seconds|min|mins|minute|minutes|drag|seek|jump|skip|start|from)\b/i.test(cmd)
   ) {
     const clickMatch =
       cmd.match(/^(?:click|press|tap)\s+(?:on\s+)?(?:the\s+)?(.+?)(?:\s+(?:button|link|video|tab|item|option|here|in\s+the\s+sidebar|from\s+the\s+sidebar))?[.!?]*$/i) ??

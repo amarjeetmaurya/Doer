@@ -52,9 +52,17 @@ export function checkIrreversibleAction(label: string): SafetyCheck {
   return { needsApproval: false }
 }
 
+const AI_CHAT_HOST_RE = /^https?:\/\/(?:www\.)?(?:chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|perplexity\.ai)(\/|$)/i
+const AI_SEND_LABEL_RE = /^send(?:\s+(?:message|prompt))?$/i
+
 export function checkClickAction(label: string, pageUrl = ''): SafetyCheck {
   const cleanLabel = label.trim()
   if (!cleanLabel) return { needsApproval: false }
+
+  // Submitting a prompt to an AI assistant is not an external message to another person.
+  if (AI_CHAT_HOST_RE.test(pageUrl) && AI_SEND_LABEL_RE.test(cleanLabel)) {
+    return { needsApproval: false }
+  }
 
   const emailMatch = cleanLabel.match(EMAIL_RE)
   if (emailMatch && AUTH_URL_RE.test(pageUrl)) {

@@ -361,15 +361,22 @@ function buildFindVideoExpr(queryWords: string[], targetIndex: number, preferLiv
     if (!location.href.includes('youtube.com/results')) return { ready: false, video: null };
     const words = ${wordsJson};
     const adSel = 'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-sparkles-web-renderer, [is-promoted]';
-    const anchors = Array.from(document.querySelectorAll('ytd-video-renderer a#video-title[href^="/watch?"]'));
+    const primarySel = 'ytd-video-renderer a#video-title[href*="/watch?v="], ytd-video-renderer a#video-title-link[href*="/watch?v="], yt-lockup-view-model a[href*="/watch?v="]';
+    let anchors = Array.from(document.querySelectorAll(primarySel));
+    if (anchors.length === 0) {
+      anchors = Array.from(document.querySelectorAll('ytd-search a[href*="/watch?v="], ytd-item-section-renderer a[href*="/watch?v="]'));
+    }
     const candidates = [];
+    const seen = new Set();
     for (const a of anchors) {
       if (a.closest(adSel)) continue;
       const href = a.getAttribute('href') || '';
-      if (!href.startsWith('/watch?')) continue;
-      const title = (a.getAttribute('title') || a.textContent || '').replace(/\\s+/g, ' ').trim();
-      if (!title) continue;
-      const card = a.closest('ytd-video-renderer');
+      if (!href.includes('/watch?v=')) continue;
+      if (seen.has(href)) continue;
+      const title = (a.getAttribute('title') || a.getAttribute('aria-label') || a.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!title || title.length < 2) continue;
+      seen.add(href);
+      const card = a.closest('ytd-video-renderer, yt-lockup-view-model, ytd-rich-item-renderer');
       const channel = (card?.querySelector('#channel-name, ytd-channel-name')?.textContent || '').replace(/\\s+/g, ' ').trim();
       const isLive = Boolean(card && card.querySelector('.badge-style-type-live-now-alternate, [aria-label*="LIVE" i]')) || /\\blive\\b/i.test(title);
       candidates.push({ href, title, channel, isLive });
@@ -517,7 +524,7 @@ export async function runYoutubeSearchAndPlay(
     ? buildFindYoutubeMusicExpr(queryWords, targetIndex)
     : buildFindVideoExpr(queryWords, targetIndex, preferLive)
 
-  const deadline = Date.now() + 12000
+  const deadline = Date.now() + 15000
   let video: VideoCandidate | null = null
   while (Date.now() < deadline) {
     const res = await browser
